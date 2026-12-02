@@ -53,6 +53,7 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the allocation will be created in the VPC marked as a default.",
 			},
@@ -159,7 +160,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if currentVpcId > 0 {
+	if ipam.Vpc.ID > 0 {
 		err = d.Set("vpcid", ipam.Vpc.ID)
 		if err != nil {
 			return err
@@ -251,10 +252,32 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	prefix := d.Id()
 	ipam := getByPrefix(ipams, prefix)
 	if ipam == nil {
+		if vpcs, vpcErr := clientset.VPC().Get(); vpcErr == nil {
+			for _, v := range vpcs {
+				if v.IsDefault {
+					continue
+				}
+				vpcIPAMs, err := clientset.IPAM().GetByVPC(v.ID)
+				if err != nil {
+					continue
+				}
+				if found := getByPrefix(vpcIPAMs, prefix); found != nil {
+					ipam = found
+					break
+				}
+			}
+		}
+	}
+	if ipam == nil {
 		return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
 	}
 
 	d.SetId(strconv.Itoa(ipam.ID))
+	if ipam.Vpc.ID > 0 {
+		if err := d.Set("vpcid", ipam.Vpc.ID); err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+	}
 
 	return []*schema.ResourceData{d}, nil
 }
