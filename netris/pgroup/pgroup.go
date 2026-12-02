@@ -48,7 +48,8 @@ func Resource() *schema.Resource {
 				Optional: true,
 				Type:     schema.TypeList,
 				Elem: &schema.Schema{
-					Type: schema.TypeString,
+					Type:         schema.TypeString,
+					ValidateFunc: validateGroup,
 				},
 				Description: "List of groups. Example: `[\"services.l4loadbalancer:view\"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`",
 			},
@@ -79,6 +80,11 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 
 	if len(groups) == 0 {
 		return fmt.Errorf("Please specify the groups")
+	}
+	for i, group := range groups {
+		if _, errs := validateGroup(group, fmt.Sprintf("groups.%d", i)); len(errs) > 0 {
+			return errs[0]
+		}
 	}
 
 	groupParameters := parseGroups(strings.Join(groups, ","))
@@ -197,6 +203,11 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 	if len(groups) == 0 {
 		return fmt.Errorf("Please specify the groups")
+	}
+	for i, group := range groups {
+		if _, errs := validateGroup(group, fmt.Sprintf("groups.%d", i)); len(errs) > 0 {
+			return errs[0]
+		}
 	}
 
 	groupParameters := parseGroups(strings.Join(groups, ","))

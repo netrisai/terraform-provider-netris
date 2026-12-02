@@ -17,8 +17,49 @@ limitations under the License.
 package pgroup
 
 import (
+	"fmt"
 	"regexp"
 )
+
+var groupEntryRegex = regexp.MustCompile(`^(?P<key>[a-z0-9]+)(?:\.(?P<subkey>[a-z0-9]+))?:(?P<val>[a-z0-9-]+)$`)
+
+func validateGroup(val interface{}, key string) (warns []string, errs []error) {
+	entry := val.(string)
+	match := groupEntryRegex.FindStringSubmatch(entry)
+	if match == nil {
+		errs = append(errs, fmt.Errorf("%s: invalid permission group entry %q", key, entry))
+		return warns, errs
+	}
+
+	groupKey := match[1]
+	subkey := match[2]
+	if subkey == "" {
+		subkey = "main"
+	}
+	action := match[3]
+
+	subMap, ok := mappings.getMap()[groupKey]
+	if !ok {
+		errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
+		return warns, errs
+	}
+	if _, ok := subMap[subkey]; !ok {
+		errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
+		return warns, errs
+	}
+
+	switch action {
+	case "view", "edit":
+	case "external-acl":
+		if groupKey != "services" || subkey != "acl" {
+			errs = append(errs, fmt.Errorf("%s: action %q is only valid for services.acl, got %q", key, action, entry))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("%s: invalid permission action %q in %q", key, action, entry))
+	}
+
+	return warns, errs
+}
 
 func parseGroups(s string) map[string]map[string][]string {
 	rg := regexp.MustCompile(`(?P<key>[a-z0-9]+)\.?(?P<subkey>[a-z0-9]*):(?P<val>[a-z0-9-]+)`)
@@ -81,7 +122,7 @@ func makeExceptionList(groupParameters map[string]map[string][]string, mappings 
 }
 
 func makePermLists(exceptHidden, exceptReadOnly map[string]int, sections []string) (hiddenList, readOnlyList []string) {
-	for _, name := range sectionNames {
+	for _, name := range sections {
 		if _, ok := exceptHidden[name]; !ok {
 			hiddenList = append(hiddenList, name)
 		}
