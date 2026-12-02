@@ -254,6 +254,7 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the V-Net will be created in the VPC marked as a default.",
 			},
@@ -1075,9 +1076,13 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
+	vpcID := vnetresp.Vpc.ID
+	if vpcID == 0 {
+		vpcID = currentVpcId
+	}
 	var subnets []*ipam.IPAM
-	if currentVpcId > 0 {
-		subnets, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
+	if vpcID > 0 {
+		subnets, err = clientset.IPAM().GetSubnetsByVPC(vpcID)
 	} else {
 		subnets, err = clientset.IPAM().GetSubnets()
 	}
@@ -1291,7 +1296,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
-	if currentVpcId > 0 {
+	if groupID == 0 && vnetresp.Vpc.ID > 0 {
 		err = d.Set("vpcid", vnetresp.Vpc.ID)
 		if err != nil {
 			return err

@@ -53,6 +53,7 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the subnet will be created in the VPC marked as a default.",
 			},
@@ -220,19 +221,46 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if currentVpcId > 0 {
+	if ipam.Vpc.ID > 0 {
 		err = d.Set("vpcid", ipam.Vpc.ID)
 		if err != nil {
 			return err
 		}
+	}
 
+	if ipam.GlobalRouting && !d.Get("globalrouting").(bool) {
+		// System VPC subnets always have globalRouting forced true by the controller;
+		// skip setting it when unconfigured so default-VPC subnets do not plan drift.
+		if !isSystemVPC(clientset, ipam.Vpc.ID) {
+			err = d.Set("globalrouting", ipam.GlobalRouting)
+			if err != nil {
+				return err
+			}
+		}
+	} else if currentVpcId > 0 || !ipam.GlobalRouting {
 		err = d.Set("globalrouting", ipam.GlobalRouting)
 		if err != nil {
 			return err
 		}
-
 	}
 	return nil
+}
+
+func isSystemVPC(clientset *api.Clientset, vpcID int) bool {
+	if vpcID <= 0 {
+		return false
+	}
+	res, err := clientset.Client.Get(fmt.Sprintf("%s/api/v2/vpc/%d", clientset.Client.URL.String(), vpcID))
+	if err != nil {
+		return false
+	}
+	var v struct {
+		IsSystem bool `json:"isSystem"`
+	}
+	if err := http.Decode(res.Data, &v); err != nil {
+		return false
+	}
+	return v.IsSystem
 }
 
 func resourceUpdate(d *schema.ResourceData, m interface{}) error {
@@ -340,6 +368,11 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	}
 
 	d.SetId(strconv.Itoa(ipam.ID))
+	if ipam.Vpc.ID > 0 {
+		if err := d.Set("vpcid", ipam.Vpc.ID); err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+	}
 
 	return []*schema.ResourceData{d}, nil
 }
