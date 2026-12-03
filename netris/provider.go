@@ -33,10 +33,12 @@ import (
 	"github.com/netrisai/terraform-provider-netris/netris/l4lb"
 	"github.com/netrisai/terraform-provider-netris/netris/lag"
 	"github.com/netrisai/terraform-provider-netris/netris/link"
+	"github.com/netrisai/terraform-provider-netris/netris/linkbulk"
 	"github.com/netrisai/terraform-provider-netris/netris/nat"
 	"github.com/netrisai/terraform-provider-netris/netris/networkinterface"
 	"github.com/netrisai/terraform-provider-netris/netris/pgroup"
 	"github.com/netrisai/terraform-provider-netris/netris/port"
+	"github.com/netrisai/terraform-provider-netris/netris/portbulk"
 	"github.com/netrisai/terraform-provider-netris/netris/portgroup"
 	"github.com/netrisai/terraform-provider-netris/netris/roh"
 	"github.com/netrisai/terraform-provider-netris/netris/route"
@@ -97,8 +99,10 @@ func Provider() terraform.ResourceProvider {
 			"netris_site":                  site.Resource(),
 			"netris_routemap":              routemap.Resource(),
 			"netris_link":                  link.Resource(),
+			"netris_link_bulk":             linkbulk.Resource(),
 			"netris_nat":                   nat.Resource(),
 			"netris_port":                  port.Resource(),
+			"netris_port_bulk":             portbulk.Resource(),
 			"netris_network_interface":     networkinterface.Resource(),
 			"netris_route":                 route.Resource(),
 			"netris_acltwozero":            acl2.Resource(),
