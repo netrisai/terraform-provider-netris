@@ -119,7 +119,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG] ID:", idStruct.ID)
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId(strconv.Itoa(idStruct.ID))
@@ -131,6 +131,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	id, _ := strconv.Atoi(d.Id())
 	sw, err := clientset.Inventory().GetByID(id)
 	if err != nil {
+		return nil
+	}
+
+	if sw.ID == 0 || sw.Type != "controller" {
+		d.SetId("")
 		return nil
 	}
 
@@ -186,7 +191,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	return nil
@@ -202,7 +207,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId("")
@@ -217,7 +222,7 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 		return false, nil
 	}
 
-	if sw.ID == 0 {
+	if sw.ID == 0 || sw.Type != "controller" {
 		return false, nil
 	}
 
