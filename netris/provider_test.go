@@ -40,3 +40,17 @@ func TestProvider(t *testing.T) {
 		t.Fatalf("err: %s", err)
 	}
 }
+
+func TestBulkResourcesSitAlongsideSingleOnes(t *testing.T) {
+	resources := Provider().(*schema.Provider).ResourcesMap
+	for _, name := range []string{"netris_link", "netris_port", "netris_network_interface", "netris_link_bulk", "netris_port_bulk"} {
+		if resources[name] == nil {
+			t.Fatalf("resource %s is not registered", name)
+		}
+	}
+	for _, name := range []string{"netris_link", "netris_port"} {
+		if _, ok := resources[name].Schema["batch_size"]; ok {
+			t.Fatalf("%s must keep its single-item schema", name)
+		}
+	}
+}
