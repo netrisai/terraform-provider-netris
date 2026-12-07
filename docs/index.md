@@ -67,6 +67,7 @@ The provider supports the following arguments:
   | `v3.6.23+`       | `v4.18.0+`         |
   | `v3.6.24+`       | `v4.19.0+`         |
   | `v3.6.25+`       | `v4.21.0+`         |
+  | `v3.7.0+`        | `v4.23.0+`         |
   
 ## A simple infrastructure creation example
 
