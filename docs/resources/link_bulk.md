@@ -65,15 +65,16 @@ resource "netris_link_bulk" "fabric" {
 
 ## Behaviour
 
-- **Identity.** A link is identified by its pair of ports. Swapping `local` and `remote` (together with their addresses) is not a change. Moving `link` blocks around shows an in-place update in the plan but sends no API request.
+- **Identity.** A link is identified by its pair of ports. Swapping `local` and `remote` (together with their addresses) is not a change, and the order of the `link` blocks does not matter.
+- **Plan.** `link` is a set, so the plan lists only the links that change. A link whose `local` or `remote` changes shows as the old block removed and the new block added: the old link is deleted and a new one is created. A link whose addresses or underlay change also shows as removed and added, but it is edited in place and never deleted.
 - **Batching.** Items are sent in requests of `batch_size` (default and maximum 500). 1,200 links are created with three requests of 500, 500 and 200.
 - **Create** is all-or-nothing: every request runs atomically on the controller, and if a later request fails, the links created by earlier requests are deleted again (in requests of `batch_size`), together with any link of the failed request that shows up on the controller with the configured settings, so the resource is never left half-created or tainted. Links that already exist on the controller are reported before anything is sent.
-- **Update** applies only what changed, in this order: deletes, edits (addresses and underlay), creates. Each request is best-effort: links that succeed are recorded in the state, links that fail are reported in the error and keep their previous state, so the next `apply` retries only those.
+- **Update** applies only what changed, in this order: deletes, edits (addresses and underlay), creates. When an apply both removes and adds links, the provider first checks that every port of the new links exists (one `GET /api/v2/ports?filterSwitchName=...` per switch) and stops with an error, without deleting or creating anything, if one is missing. Each request is best-effort: links that succeed are recorded in the state, links that fail are reported in the error and keep their previous state, so the next `apply` retries only those.
 - **Delete** removes only the links recorded in `link_ids`; links created outside this resource are never touched. Links already deleted outside Terraform (the API answers `404 Link not found.` for them) are ignored. Links that fail to delete stay in the state.
 - **`link_ids`** is shown as known after apply in the plan whenever links are added or removed; reordering blocks or editing addresses and underlay keeps the IDs known.
 - **Refresh** looks up only the links in `link_ids`, with one `POST /api/v2/link/lookup` per 2,500 links (controllers without the lookup API get one full `GET /api/v2/link` instead). Links deleted outside Terraform are dropped from the state (and re-created on the next apply); changed addresses or underlay show as drift. A link without an underlay value on the controller is read as `enabled`.
-- **Retries.** Requests that fail with HTTP 429, 502, 503, 504 or a network error are retried up to 4 times with backoff. Link lookups are retried the same way. When a create request fails in a way where it may still have been committed (timeout, 502, 504), the provider reads the links back and records the ones that exist instead of creating them twice. If the retried request then fails because the first one was committed late, the links are looked up again (with backoff) and the ones whose ports and settings match the configuration are recorded. A result without a link ID is treated as a failure for that link.
-- **Validation.** `local` and `remote` must have the form `port@switch`; this is checked at plan time. Duplicate links and ports used by two links are rejected before any request is sent.
+- **Retries.** Requests that fail with HTTP 429, 502, 503, 504 or a network error are retried up to 4 times with backoff. The controller itself answers 503 only when it cannot check the session, before doing anything; 429, 502 and 504 come from a proxy or load balancer in front of it. HTTP 500 is not retried: the controller returns it when the request failed as a whole, for example on a database lock timeout under concurrent applies, and rolls the request back. Run `apply` again; if a link was committed after all, the next apply reports it as already existing instead of creating it twice. Link lookups are retried the same way. When a create request fails in a way where it may still have been committed (timeout, 502, 504), the provider reads the links back and records the ones that exist instead of creating them twice. If the retried request then fails because the first one was committed late, the links are looked up again (with backoff) and the ones whose ports and settings match the configuration are recorded. A result without a link ID is treated as a failure for that link.
+- **Validation.** `local` and `remote` must have the form `port@switch`; this is checked at plan time. Duplicate links and ports used by two links are rejected at plan time when the values are known, and in any case before any request is sent.
 
 ## Import
 
@@ -100,20 +101,20 @@ To move links into a bulk resource without re-creating them:
    ```
 
 3. Import the link IDs into the bulk resource, with `terraform import netris_link_bulk.fabric <id>,<id>,...` or an `import` block (`id = "1849212,1849377"`).
-4. `terraform plan` must show no create or destroy. The first plan after an import may show an in-place update that only reorders `link` blocks; it sends no API request.
+4. `terraform plan` must show no changes.
 
 ## Limitations
 
 - MC-LAG peer links are not supported; use `netris_link` for them.
-- Ports are referenced by name (`port@switch`). Renaming a switch changes the link identity: the next plan deletes and re-creates those links.
-- Plan-time validation of duplicates is limited by the Terraform SDK; duplicates are rejected at apply time, before any API request.
+- Ports are referenced by name (`port@switch`). When a switch is renamed, update the port names in the configuration: the links are matched by ID on refresh, so the plan is then empty and nothing is re-created. If the configuration still has the old names, the apply stops before deleting any link.
+- Duplicate links and ports used by two links are rejected at plan time when the values are known, otherwise at apply time before any API request. Two blocks that are identical in every field count as one.
 
 <!-- schema generated by tfplugindocs -->
 ## Schema
 
 ### Required
 
-- **link** (Block List, Min: 1) A link between two ports. (see [below for nested schema](#nestedblock--link))
+- **link** (Block Set, Min: 1) A link between two ports. (see [below for nested schema](#nestedblock--link))
 
 ### Optional
 
