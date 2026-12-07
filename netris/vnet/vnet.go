@@ -257,6 +257,9 @@ func Resource() *schema.Resource {
 				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the V-Net will be created in the VPC marked as a default.",
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return old != "" && old != "0" && new == "0"
+				},
 			},
 			"vxlanid": {
 				Optional:    true,
@@ -1106,14 +1109,23 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	tPortsId := make(map[int]map[string]interface{})
 	interfaces := groupID > 0 && isImport
 	gatewayMap := make(map[string]map[string]interface{})
+	siteGatewayMap := make(map[int]map[string]map[string]interface{})
 	ifaceTagsMap := make(map[string]map[string]interface{})
 
 	for _, site := range sitesList {
+		siteIDFromState, _ := site["id"].(int)
 		if gws, ok := site["gateways"]; ok {
 			gateways := gws.(*schema.Set).List()
 			for _, g := range gateways {
 				gw := g.(map[string]interface{})
-				gatewayMap[gw["prefix"].(string)] = gw
+				prefix := gw["prefix"].(string)
+				gatewayMap[prefix] = gw
+				if siteIDFromState > 0 {
+					if siteGatewayMap[siteIDFromState] == nil {
+						siteGatewayMap[siteIDFromState] = make(map[string]map[string]interface{})
+					}
+					siteGatewayMap[siteIDFromState][prefix] = gw
+				}
 			}
 		}
 		if ifTags, ok := site["interfacetag"]; ok {
@@ -1151,8 +1163,13 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		}
 	}
 
+	vnetSiteIDs := make(map[int]bool, len(vnetresp.Sites))
+	for _, s := range vnetresp.Sites {
+		vnetSiteIDs[s.ID] = true
+	}
+
 	var sites []map[string]interface{}
-	for _, site := range vnetresp.Sites {
+	for siteIdx, site := range vnetresp.Sites {
 		s := make(map[string]interface{})
 		portList := make([]interface{}, 0)
 		for _, port := range vnetresp.Ports {
@@ -1246,19 +1263,62 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 			for _, host := range hosts {
 				hostIP := net.ParseIP(host.Address)
 				if ip.String() == host.Address || (hostIP != nil && ip.Equal(hostIP)) {
-					for _, s := range sn.Sites {
-						if s.ID == site.ID {
-							siteID = s.ID
-							break
+					// On refresh, prefer the site where this gateway is explicitly configured
+					// so multi-site subnets do not duplicate gateways across all sites.
+					if !isImport {
+						if _, configuredHere := siteGatewayMap[site.ID][gateway.Prefix]; configuredHere {
+							for _, s := range sn.Sites {
+								if s.ID == site.ID {
+									siteID = s.ID
+									break
+								}
+							}
 						}
 					}
-					if siteID == 0 && len(sn.Sites) > 0 {
-						siteID = sn.Sites[0].ID
+					if siteID == 0 {
+						// Assign each gateway deterministically to one site (the first subnet site
+						// belonging to this V-Net, or sn.Sites[0] as fallback).
+						for _, s := range sn.Sites {
+							if vnetSiteIDs[s.ID] {
+								siteID = s.ID
+								break
+							}
+						}
+						if siteID == 0 && len(sn.Sites) > 0 {
+							siteID = sn.Sites[0].ID
+						}
 					}
+					break
 				}
 			}
 			if siteID == site.ID {
-				if m, ok := gatewayMap[gateway.Prefix]; ok {
+				var configuredGW map[string]interface{}
+				var configuredOK bool
+				if !isImport {
+					if gwsForSite := siteGatewayMap[site.ID]; gwsForSite != nil {
+						configuredGW, configuredOK = gwsForSite[gateway.Prefix]
+					}
+					if !configuredOK {
+						// Only fall back to flat gatewayMap when no other site in state owns this prefix.
+						ownedElsewhere := false
+						for otherSiteID, otherGWs := range siteGatewayMap {
+							if otherSiteID != site.ID {
+								if _, ok := otherGWs[gateway.Prefix]; ok {
+									ownedElsewhere = true
+									break
+								}
+							}
+						}
+						if !ownedElsewhere {
+							configuredGW, configuredOK = gatewayMap[gateway.Prefix]
+						}
+					}
+				}
+				if configuredOK {
+					m := make(map[string]interface{}, len(configuredGW))
+					for k, v := range configuredGW {
+						m[k] = v
+					}
 					m["prefix"] = gateway.Prefix
 					m["vlanid"] = gateway.Vlan
 					m["dhcp"] = "disabled"
@@ -1302,7 +1362,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 				m["tag"] = portTag.Name
 				m["accessmode"] = portTag.AccessMode
 				interfacePortsList = append(interfacePortsList, m)
-			} else if isImport {
+			} else if isImport && siteIdx == 0 {
 				interfacePortsList = append(interfacePortsList, map[string]interface{}{
 					"tag":        portTag.Name,
 					"accessmode": portTag.AccessMode,

@@ -138,5 +138,87 @@ func TestSubnetImportAndUpgradeVpcID(t *testing.T) {
 				t.Fatalf("refresh %d: expected empty diff, got %s", i, diff.GoString())
 			}
 		}
+
+		// Existing config with explicit vpcid = 0 must not trigger ForceNew destroy/recreate.
+		cfgZero := map[string]interface{}{
+			"name":     "sys-sub",
+			"prefix":   "10.0.0.0/24",
+			"tenantid": 1,
+			"purpose":  "common",
+			"siteids":  []interface{}{1},
+			"vpcid":    0,
+		}
+		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgZero), nil)
+		if err != nil {
+			t.Fatalf("Diff(vpcid=0): %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff with explicit vpcid=0, got %s", diff.GoString())
+		}
+
+		// Changing vpcid to another non-zero VPC must still trigger ForceNew.
+		cfgOther := map[string]interface{}{
+			"name":     "sys-sub",
+			"prefix":   "10.0.0.0/24",
+			"tenantid": 1,
+			"purpose":  "common",
+			"siteids":  []interface{}{1},
+			"vpcid":    5,
+		}
+		diff, err = res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgOther), nil)
+		if err != nil {
+			t.Fatalf("Diff(vpcid=5): %v", err)
+		}
+		if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
+			t.Fatalf("expected ForceNew diff for vpcid 1->5, got %s", diff.GoString())
+		}
 	})
+}
+
+func TestSubnetReadPropagatesVPCLookupError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam/subnets":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{
+				"id": 10,
+				"type": "subnet",
+				"name": "sys-sub",
+				"prefix": "10.0.0.0/24",
+				"purpose": "common",
+				"tenant": {"id": 1, "name": "Admin"},
+				"sites": [{"id": 1, "name": "dc1"}],
+				"vpc": {"id": 1, "name": "Default"},
+				"globalRouting": true
+			}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc/1":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"isSuccess":false,"message":"vpc unavailable"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+	d := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
+		"name":     "sys-sub",
+		"prefix":   "10.0.0.0/24",
+		"tenantid": 1,
+		"purpose":  "common",
+		"siteids":  []interface{}{1},
+	})
+	d.SetId("10")
+
+	if err := resourceRead(d, clientset); err == nil {
+		t.Fatalf("expected resourceRead to return VPC lookup error, got nil")
+	}
+	if d.Get("globalrouting").(bool) {
+		t.Fatalf("expected globalrouting to remain false on VPC lookup error")
+	}
 }

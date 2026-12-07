@@ -259,6 +259,182 @@ func TestVNetExistingStateUpgradeWithoutVpcIDAndNormalRefresh(t *testing.T) {
 	if !diff.Empty() {
 		t.Fatalf("expected empty diff after provider upgrade without vpcid, got: %s", diff.GoString())
 	}
+
+	// Explicit vpcid = 0 in existing config must not trigger ForceNew destroy/recreate.
+	cfgZero := map[string]interface{}{
+		"name":     "my-vnet",
+		"tenantid": 1,
+		"state":    "active",
+		"ipfamily": "dual",
+		"l3vpn":    true,
+		"vpcid":    0,
+		"sites":    cfg["sites"],
+	}
+	diff, err = res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgZero), nil)
+	if err != nil {
+		t.Fatalf("Diff(vpcid=0): %v", err)
+	}
+	if !diff.Empty() {
+		t.Fatalf("expected empty diff with explicit vpcid=0, got: %s", diff.GoString())
+	}
+
+	// Changing vpcid to a different non-zero VPC must still trigger ForceNew.
+	cfgOther := map[string]interface{}{
+		"name":     "my-vnet",
+		"tenantid": 1,
+		"state":    "active",
+		"ipfamily": "dual",
+		"l3vpn":    true,
+		"vpcid":    5,
+		"sites":    cfg["sites"],
+	}
+	diff, err = res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgOther), nil)
+	if err != nil {
+		t.Fatalf("Diff(vpcid=5): %v", err)
+	}
+	if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
+		t.Fatalf("expected ForceNew diff for vpcid 1->5, got: %s", diff.GoString())
+	}
+}
+
+func TestVNetMultiSiteDoesNotDuplicateGateways(t *testing.T) {
+	vnetJSON := `{
+		"id": 42,
+		"name": "multi-site-vnet",
+		"tenant": {"id": 1, "name": "Admin"},
+		"state": "active",
+		"ipFamily": "ipv4",
+		"l3vpn": true,
+		"dynamicVrf": false,
+		"vlan": 0,
+		"vxlanID": 10042,
+		"vpc": {"id": 1, "name": "System"},
+		"sites": [{"id": 1, "name": "dc1"}, {"id": 2, "name": "dc2"}],
+		"ports": [
+			{"id": 158, "port": "swp1", "switchName": "sw01", "vlan": "2", "site": {"id": 1, "name": "dc1"}},
+			{"id": 258, "port": "swp1", "switchName": "sw02", "vlan": "2", "site": {"id": 2, "name": "dc2"}}
+		],
+		"gateways": [
+			{"prefix": "10.10.0.1/24", "vlan": "", "dhcpEnabled": false}
+		],
+		"portTags": [{"name": "zone1", "accessMode": true}],
+		"tags": []
+	}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vnet":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":42,"name":"multi-site-vnet"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vnet/42":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":` + vnetJSON + `}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam/subnets":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+				{"id":101,"type":"subnet","prefix":"10.10.0.0/24","sites":[{"id":1,"name":"dc1"},{"id":2,"name":"dc2"}],"vpc":{"id":1}}
+			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam/hosts/101":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"address":"10.10.0.1"}]}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+
+	for _, gwSiteID := range []int{1, 2} {
+		t.Run(fmt.Sprintf("refresh_gateway_configured_on_site_%d", gwSiteID), func(t *testing.T) {
+			site1 := map[string]interface{}{
+				"id": 1,
+				"interface": []interface{}{
+					map[string]interface{}{"name": "swp1@sw01", "vlanid": "2"},
+				},
+			}
+			site2 := map[string]interface{}{
+				"id": 2,
+				"interface": []interface{}{
+					map[string]interface{}{"name": "swp1@sw02", "vlanid": "2"},
+				},
+			}
+			gwBlock := []interface{}{
+				map[string]interface{}{"prefix": "10.10.0.1/24", "dhcp": "disabled"},
+			}
+			if gwSiteID == 1 {
+				site1["gateways"] = gwBlock
+			} else {
+				site2["gateways"] = gwBlock
+			}
+			cfg := map[string]interface{}{
+				"name":     "multi-site-vnet",
+				"tenantid": 1,
+				"state":    "active",
+				"ipfamily": "ipv4",
+				"l3vpn":    true,
+				"sites":    []interface{}{site1, site2},
+			}
+			d := schema.TestResourceDataRaw(t, res.Schema, cfg)
+			d.SetId("42")
+
+			if err := resourceRead(d, clientset); err != nil {
+				t.Fatalf("resourceRead: %v", err)
+			}
+
+			totalGWs := 0
+			for _, rawSite := range d.Get("sites").([]interface{}) {
+				sm := rawSite.(map[string]interface{})
+				gws := sm["gateways"].(*schema.Set).List()
+				totalGWs += len(gws)
+				if sm["id"].(int) == gwSiteID && len(gws) != 1 {
+					t.Fatalf("site %d gateways = %d, want 1", gwSiteID, len(gws))
+				}
+				if sm["id"].(int) != gwSiteID && len(gws) != 0 {
+					t.Fatalf("site %d gateways = %d, want 0 (duplicated)", sm["id"].(int), len(gws))
+				}
+			}
+			if totalGWs != 1 {
+				t.Fatalf("total gateways across sites = %d, want 1", totalGWs)
+			}
+
+			diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+			if err != nil {
+				t.Fatalf("Diff: %v", err)
+			}
+			if !diff.Empty() {
+				t.Fatalf("expected empty diff for multi-site V-Net, got: %s", diff.GoString())
+			}
+		})
+	}
+
+	t.Run("import_multi_site_places_gateway_and_porttag_once", func(t *testing.T) {
+		d := res.Data(nil)
+		d.SetId("multi-site-vnet")
+		imported, err := resourceImport(d, clientset)
+		if err != nil {
+			t.Fatalf("resourceImport: %v", err)
+		}
+		if err := resourceRead(imported[0], clientset); err != nil {
+			t.Fatalf("resourceRead: %v", err)
+		}
+		totalGWs := 0
+		totalTags := 0
+		for _, rawSite := range imported[0].Get("sites").([]interface{}) {
+			sm := rawSite.(map[string]interface{})
+			totalGWs += len(sm["gateways"].(*schema.Set).List())
+			totalTags += len(sm["interfacetag"].(*schema.Set).List())
+		}
+		if totalGWs != 1 {
+			t.Fatalf("imported total gateways = %d, want 1", totalGWs)
+		}
+		if totalTags != 1 {
+			t.Fatalf("imported total interfacetags = %d, want 1", totalTags)
+		}
+	})
 }
 
 func TestVNetDynamicVPCGroupKeepsVpcIDUnset(t *testing.T) {

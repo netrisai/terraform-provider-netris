@@ -116,5 +116,65 @@ func TestAllocationImportAndUpgradeVpcID(t *testing.T) {
 		if !diff.Empty() {
 			t.Fatalf("expected empty diff after upgrade without vpcid, got %s", diff.GoString())
 		}
+
+		// Existing config with explicit vpcid = 0 must not trigger ForceNew destroy/recreate.
+		cfgZero := map[string]interface{}{
+			"name":   "default-alloc",
+			"prefix": "10.0.0.0/16",
+			"vpcid":  0,
+		}
+		diff, err = res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgZero), nil)
+		if err != nil {
+			t.Fatalf("Diff(vpcid=0): %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff with explicit vpcid=0, got %s", diff.GoString())
+		}
+
+		// Changing vpcid to another non-zero VPC must still trigger ForceNew.
+		cfgOther := map[string]interface{}{
+			"name":   "default-alloc",
+			"prefix": "10.0.0.0/16",
+			"vpcid":  5,
+		}
+		diff, err = res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgOther), nil)
+		if err != nil {
+			t.Fatalf("Diff(vpcid=5): %v", err)
+		}
+		if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
+			t.Fatalf("expected ForceNew diff for vpcid 1->5, got %s", diff.GoString())
+		}
 	})
+}
+
+func TestAllocationImportPropagatesVPCErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"isSuccess":false,"message":"vpc lookup failed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+	d := res.Data(nil)
+	d.SetId("10.20.0.0/16")
+	_, err = resourceImport(d, clientset)
+	if err == nil {
+		t.Fatalf("expected error from VPC lookup failure, got nil")
+	}
+	if err.Error() == "allocation '10.20.0.0/16' not found" {
+		t.Fatalf("expected underlying VPC error to propagate, got not-found error: %v", err)
+	}
 }

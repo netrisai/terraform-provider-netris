@@ -56,6 +56,9 @@ func Resource() *schema.Resource {
 				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the allocation will be created in the VPC marked as a default.",
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return old != "" && old != "0" && new == "0"
+				},
 			},
 		},
 		Create: resourceCreate,
@@ -252,19 +255,21 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	prefix := d.Id()
 	ipam := getByPrefix(ipams, prefix)
 	if ipam == nil {
-		if vpcs, vpcErr := clientset.VPC().Get(); vpcErr == nil {
-			for _, v := range vpcs {
-				if v.IsDefault {
-					continue
-				}
-				vpcIPAMs, err := clientset.IPAM().GetByVPC(v.ID)
-				if err != nil {
-					continue
-				}
-				if found := getByPrefix(vpcIPAMs, prefix); found != nil {
-					ipam = found
-					break
-				}
+		vpcs, err := clientset.VPC().Get()
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		for _, v := range vpcs {
+			if v.IsDefault {
+				continue
+			}
+			vpcIPAMs, err := clientset.IPAM().GetByVPC(v.ID)
+			if err != nil {
+				return []*schema.ResourceData{d}, err
+			}
+			if found := getByPrefix(vpcIPAMs, prefix); found != nil {
+				ipam = found
+				break
 			}
 		}
 	}
