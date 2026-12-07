@@ -17,48 +17,120 @@ limitations under the License.
 package pgroup
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 var groupEntryRegex = regexp.MustCompile(`^(?P<key>[a-z0-9]+)(?:\.(?P<subkey>[a-z0-9]+))?:(?P<val>[a-z0-9-]+)$`)
 
+// newTopLevelGroups lists top-level permission keys introduced after initial release.
+// On update of an existing permission group, if the config does not reference one of
+// these groups, existing controller hidden/readOnly settings for its sections are
+// preserved so upgrades do not silently revoke access.
+var newTopLevelGroups = []string{"telescope", "maintenancefunctions"}
+
 func validateGroup(val interface{}, key string) (warns []string, errs []error) {
-	entry := val.(string)
-	match := groupEntryRegex.FindStringSubmatch(entry)
-	if match == nil {
-		errs = append(errs, fmt.Errorf("%s: invalid permission group entry %q", key, entry))
-		return warns, errs
-	}
-
-	groupKey := match[1]
-	subkey := match[2]
-	if subkey == "" {
-		subkey = "main"
-	}
-	action := match[3]
-
-	subMap, ok := mappings.getMap()[groupKey]
-	if !ok {
-		errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
-		return warns, errs
-	}
-	if _, ok := subMap[subkey]; !ok {
-		errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
-		return warns, errs
-	}
-
-	switch action {
-	case "view", "edit":
-	case "external-acl":
-		if groupKey != "services" || subkey != "acl" {
-			errs = append(errs, fmt.Errorf("%s: action %q is only valid for services.acl, got %q", key, action, entry))
+	raw := val.(string)
+	parts := strings.Split(raw, ",")
+	for _, part := range parts {
+		entry := strings.TrimSpace(part)
+		match := groupEntryRegex.FindStringSubmatch(entry)
+		if match == nil {
+			errs = append(errs, fmt.Errorf("%s: invalid permission group entry %q", key, entry))
+			continue
 		}
-	default:
-		errs = append(errs, fmt.Errorf("%s: invalid permission action %q in %q", key, action, entry))
+
+		groupKey := match[1]
+		subkey := match[2]
+		if subkey == "" {
+			subkey = "main"
+		}
+		action := match[3]
+
+		// Keep backward compatibility with legacy docs example key "net.inventoryprofiles".
+		if groupKey == "net" && subkey == "inventoryprofiles" {
+			switch action {
+			case "view", "edit":
+				warns = append(warns, fmt.Sprintf("%s: %q is deprecated and has no separate controller section; use \"net.inventory:%s\" instead", key, entry, action))
+			default:
+				errs = append(errs, fmt.Errorf("%s: invalid permission action %q in %q", key, action, entry))
+			}
+			continue
+		}
+
+		subMap, ok := mappings.getMap()[groupKey]
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
+			continue
+		}
+		if _, ok := subMap[subkey]; !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
+			continue
+		}
+
+		switch action {
+		case "view", "edit":
+		case "external-acl":
+			if groupKey != "services" || subkey != "acl" {
+				errs = append(errs, fmt.Errorf("%s: action %q is only valid for services.acl, got %q", key, action, entry))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("%s: invalid permission action %q in %q", key, action, entry))
+		}
 	}
 
 	return warns, errs
+}
+
+func parseSectionSet(raw string) map[string]bool {
+	set := make(map[string]bool)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return set
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return set
+	}
+	for _, s := range list {
+		set[s] = true
+	}
+	return set
+}
+
+func preserveUnconfiguredTopLevelGroups(
+	groupParameters map[string]map[string][]string,
+	hiddenList, readOnlyList []string,
+	existingHidden, existingReadOnly map[string]bool,
+) ([]string, []string) {
+	unmanaged := make(map[string]bool)
+	m := mappings.getMap()
+	for _, topKey := range newTopLevelGroups {
+		if _, configured := groupParameters[topKey]; configured {
+			continue
+		}
+		for _, sec := range m[topKey] {
+			unmanaged[sec] = true
+		}
+	}
+	if len(unmanaged) == 0 {
+		return hiddenList, readOnlyList
+	}
+
+	filter := func(in []string, existing map[string]bool) []string {
+		out := make([]string, 0, len(in))
+		for _, sec := range in {
+			if unmanaged[sec] && !existing[sec] {
+				continue
+			}
+			out = append(out, sec)
+		}
+		return out
+	}
+
+	return filter(hiddenList, existingHidden), filter(readOnlyList, existingReadOnly)
 }
 
 func parseGroups(s string) map[string]map[string][]string {

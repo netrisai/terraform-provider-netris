@@ -166,14 +166,47 @@ func TestValidateGroupPlanTime(t *testing.T) {
 		})
 	}
 
+	// Previously accepted formats: comma-separated entries and legacy docs key net.inventoryprofiles.
+	compat := []string{
+		"net.vpc:view,net.nat:view",
+		"services.acl:view, services.acl:external-acl",
+	}
+	for _, entry := range compat {
+		t.Run("compat/"+entry, func(t *testing.T) {
+			cfg := terraform.NewResourceConfigRaw(map[string]interface{}{
+				"name":   "test-group",
+				"groups": []interface{}{entry},
+			})
+			_, errs := Resource().Validate(cfg)
+			if len(errs) > 0 {
+				t.Fatalf("expected backward-compatible entry %q to pass, got errors: %v", entry, errs)
+			}
+		})
+	}
+
+	for _, entry := range []string{"net.inventoryprofiles:view", "net.inventoryprofiles:edit"} {
+		t.Run("deprecated/"+entry, func(t *testing.T) {
+			cfg := terraform.NewResourceConfigRaw(map[string]interface{}{
+				"name":   "test-group",
+				"groups": []interface{}{entry},
+			})
+			warns, errs := Resource().Validate(cfg)
+			if len(errs) > 0 {
+				t.Fatalf("expected deprecated entry %q to pass without error, got: %v", entry, errs)
+			}
+			if len(warns) == 0 {
+				t.Fatalf("expected deprecation warning for %q, got none", entry)
+			}
+		})
+	}
+
 	invalid := []string{
-		"net.inventoryprofiles:view",
+		"net.inventoryprofiles:admin",
 		"net.unknown:view",
 		"unknown:view",
 		"net.vpc:external-acl",
 		"net.vpc:admin",
 		"net.vpc",
-		"net.vpc:view,net.nat:view",
 		"",
 	}
 
@@ -237,20 +270,38 @@ func TestViewOnlyBlocksWriteOn4xSections(t *testing.T) {
 	}
 }
 
-func TestUpdateKeepsNewSectionsReadOnly(t *testing.T) {
+func TestUpdateKeepsNewSectionsReadOnlyAndPreservesExistingAccess(t *testing.T) {
 	var putBody struct {
 		Hidden   []string `json:"hidden"`
 		ReadOnly []string `json:"readOnly"`
 	}
+	existingHiddenJSON := `[]`
+	existingReadOnlyJSON := `["MF_REBOOT","TRAFFIC_BOARDS"]`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			resp, _ := json.Marshal(map[string]interface{}{
+				"isSuccess": true,
+				"data": []map[string]interface{}{{
+					"id":       42,
+					"name":     "existing-group",
+					"hidden":   existingHiddenJSON,
+					"readonly": existingReadOnlyJSON,
+				}},
+			})
+			_, _ = w.Write(resp)
+		case http.MethodPut:
+			putBody.Hidden = nil
+			putBody.ReadOnly = nil
 			if err := json.NewDecoder(r.Body).Decode(&putBody); err != nil {
 				t.Errorf("decode PUT body: %v", err)
 			}
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":42}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":42}}`))
 	}))
 	defer srv.Close()
 
@@ -259,20 +310,73 @@ func TestUpdateKeepsNewSectionsReadOnly(t *testing.T) {
 		t.Fatalf("api.Client: %v", err)
 	}
 
-	d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
-		"name":        "read-only-example",
-		"description": "updated description",
-		"groups":      []interface{}{"services:view", "net:view"},
-	})
-	d.SetId("42")
+	t.Run("read-only update keeps 4x sections read-only and preserves UI restrictions on new top-level groups", func(t *testing.T) {
+		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
+			"name":        "read-only-example",
+			"description": "updated description",
+			"groups":      []interface{}{"services:view", "net:view"},
+		})
+		d.SetId("42")
 
-	if err := resourceUpdate(d, clientset); err != nil {
-		t.Fatalf("resourceUpdate: %v", err)
-	}
-
-	for _, sec := range []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "LICENSE_KEY"} {
-		if !slices.Contains(putBody.ReadOnly, sec) {
-			t.Errorf("PUT readOnly missing %s; update would wipe read-only setting", sec)
+		if err := resourceUpdate(d, clientset); err != nil {
+			t.Fatalf("resourceUpdate: %v", err)
 		}
-	}
+
+		for _, sec := range []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "LICENSE_KEY", "MF_REBOOT", "TRAFFIC_BOARDS"} {
+			if !slices.Contains(putBody.ReadOnly, sec) {
+				t.Errorf("PUT readOnly missing %s; update would wipe read-only setting", sec)
+			}
+		}
+	})
+
+	t.Run("existing full-edit config does not silently lose telescope or maintenance access on update", func(t *testing.T) {
+		existingHiddenJSON = `[]`
+		existingReadOnlyJSON = `[]`
+
+		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
+			"name":        "legacy-admin",
+			"description": "updated description",
+			"groups":      []interface{}{"services:edit", "net:edit", "accounts:edit", "settings:edit", "api:edit", "net.inventoryprofiles:view"},
+		})
+		d.SetId("42")
+
+		if err := resourceUpdate(d, clientset); err != nil {
+			t.Fatalf("resourceUpdate: %v", err)
+		}
+
+		for _, sec := range []string{"TELESCOPE", "DASHBOARD", "TRAFFIC_BOARDS", "AUDIT_LOGS", "EVENT_LOGS", "MAINTENANCE_FUNCTIONS", "MF_UPDATE", "MF_REBOOT", "MF_COLLECT_TECH_SUPPORT"} {
+			if slices.Contains(putBody.Hidden, sec) {
+				t.Errorf("PUT hidden unexpectedly contains %s; existing group would lose access", sec)
+			}
+			if slices.Contains(putBody.ReadOnly, sec) {
+				t.Errorf("PUT readOnly unexpectedly contains %s; existing group would lose edit access", sec)
+			}
+		}
+	})
+
+	t.Run("explicitly configured telescope or maintenancefunctions is applied on update", func(t *testing.T) {
+		existingHiddenJSON = `[]`
+		existingReadOnlyJSON = `[]`
+
+		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
+			"name":        "explicit-telescope-ro",
+			"description": "updated description",
+			"groups":      []interface{}{"services:edit", "net:edit", "telescope:view", "maintenancefunctions.reboot:view"},
+		})
+		d.SetId("42")
+
+		if err := resourceUpdate(d, clientset); err != nil {
+			t.Fatalf("resourceUpdate: %v", err)
+		}
+
+		if slices.Contains(putBody.Hidden, "TRAFFIC_BOARDS") || !slices.Contains(putBody.ReadOnly, "TRAFFIC_BOARDS") {
+			t.Errorf("expected TRAFFIC_BOARDS visible and read-only, hidden=%v readOnly=%v", putBody.Hidden, putBody.ReadOnly)
+		}
+		if !slices.Contains(putBody.Hidden, "MF_UPDATE") || !slices.Contains(putBody.ReadOnly, "MF_UPDATE") {
+			t.Errorf("expected MF_UPDATE hidden and read-only when maintenancefunctions configured without update")
+		}
+		if slices.Contains(putBody.Hidden, "MF_REBOOT") || !slices.Contains(putBody.ReadOnly, "MF_REBOOT") {
+			t.Errorf("expected MF_REBOOT visible and read-only")
+		}
+	})
 }
