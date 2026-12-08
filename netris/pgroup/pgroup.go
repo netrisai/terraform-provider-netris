@@ -240,28 +240,6 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	id, _ := strconv.Atoi(d.Id())
-
-	existingGroups, err := clientset.Permission().Get()
-	if err != nil {
-		return err
-	}
-	var existing *permission.PermissionGroup
-	for _, g := range existingGroups {
-		if g.ID == id {
-			existing = g
-			break
-		}
-	}
-	if existing != nil {
-		hiddenList, readOnlyList = preserveUnconfiguredTopLevelGroups(
-			groupParameters,
-			hiddenList,
-			readOnlyList,
-			parseSectionSet(string(existing.Hidden)),
-			parseSectionSet(string(existing.Readonly)),
-		)
-	}
-
 	pAdd := &permission.PermissionGroupAdd{
 		ID:          id,
 		Name:        d.Get("name").(string),
@@ -284,6 +262,10 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(js))
 
 	log.Println("[DEBUG]", string(reply.Data))
+
+	if reply.StatusCode != 200 {
+		return fmt.Errorf(string(reply.Data))
+	}
 
 	return nil
 }

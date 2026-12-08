@@ -29,22 +29,15 @@ import (
 	api "github.com/netrisai/netriswebapi/v2"
 )
 
-func TestMappingsMatchBackendSections(t *testing.T) {
-	// Authoritative section keys from controller/web-service-backend
+func TestMappingsMatchInScopeBackendSections(t *testing.T) {
+	// In-scope active sections under existing top-level groups
+	// (services, net, accounts, settings, api) from controller/web-service-backend
 	// apps/api/src/services/Auth/permissionsOfSections.js (v4.23.0).
-	backendSections := []string{
+	inScopeSections := []string{
 		"INSTANCES",
 		"VPC",
 		"VPC_PEERING",
 		"DYNAMIC_VPC_GROUP",
-		"REMOTE_COMMANDS",
-		"MF_UPDATE",
-		"MF_REBOOT",
-		"MF_COLLECT_TECH_SUPPORT",
-		"MF_STOP_CONFIG_ENFORCEMENT",
-		"MF_START_CONFIG_ENFORCEMENT",
-		"MF_REPROVISION",
-		"MF_RESTART_NETRIS_AGENT",
 		"CIRCUITS",
 		"DHCP",
 		"ACL",
@@ -69,11 +62,6 @@ func TestMappingsMatchBackendSections(t *testing.T) {
 		"TENANTS",
 		"USER_ROLES",
 		"PERMISSION_GROUPS",
-		"TRAFFIC_BOARDS",
-		"AUDIT_LOGS",
-		"EVENT_LOGS",
-		"DASHBOARD",
-		"NOS_IMAGES",
 		"GS_GENERAL",
 		"LICENSE_KEY",
 		"SERVER_CLUSTER",
@@ -83,6 +71,27 @@ func TestMappingsMatchBackendSections(t *testing.T) {
 		"MONITORING_CHECK_THRESHOLDS",
 		"API_DOCS",
 		"PKEY_LEDGER",
+	}
+
+	// Intentionally deferred out of this PR so existing groups keep Telescope,
+	// Maintenance Functions, and Remote Commands access until a dedicated PR
+	// defines their permission model and migration.
+	deferredSections := []string{
+		"TELESCOPE",
+		"TRAFFIC_BOARDS",
+		"AUDIT_LOGS",
+		"EVENT_LOGS",
+		"DASHBOARD",
+		"MAINTENANCE_FUNCTIONS",
+		"MF_UPDATE",
+		"MF_REBOOT",
+		"MF_COLLECT_TECH_SUPPORT",
+		"MF_STOP_CONFIG_ENFORCEMENT",
+		"MF_START_CONFIG_ENFORCEMENT",
+		"MF_REPROVISION",
+		"MF_RESTART_NETRIS_AGENT",
+		"REMOTE_COMMANDS",
+		"NOS_IMAGES",
 	}
 
 	sectionSet := make(map[string]bool, len(sectionNames))
@@ -115,12 +124,18 @@ func TestMappingsMatchBackendSections(t *testing.T) {
 		}
 	}
 
-	for _, s := range backendSections {
+	for _, s := range inScopeSections {
 		if !sectionSet[s] {
-			t.Errorf("backend section %q missing from sectionNames", s)
+			t.Errorf("in-scope backend section %q missing from sectionNames", s)
 		}
 		if !mappedSet[s] {
-			t.Errorf("backend section %q missing from mappings", s)
+			t.Errorf("in-scope backend section %q missing from mappings", s)
+		}
+	}
+
+	for _, s := range deferredSections {
+		if sectionSet[s] || mappedSet[s] {
+			t.Errorf("deferred section %q must not be emitted in this PR", s)
 		}
 	}
 }
@@ -138,18 +153,8 @@ func TestValidateGroupPlanTime(t *testing.T) {
 		"net.vpcpeering:edit",
 		"net.dynamicvpcgroup:view",
 		"net.networklinks:view",
-		"net.remotecommands:view",
 		"net.pkeyledger:view",
-		"telescope:view",
-		"telescope.trafficboards:view",
-		"telescope.auditlogs:view",
-		"telescope.eventlogs:view",
-		"telescope.dashboard:view",
-		"maintenancefunctions:view",
-		"maintenancefunctions.update:edit",
-		"maintenancefunctions.reboot:view",
 		"settings.licensekey:view",
-		"settings.nosimages:view",
 		"api.docs:view",
 	}
 
@@ -166,12 +171,11 @@ func TestValidateGroupPlanTime(t *testing.T) {
 		})
 	}
 
-	// Previously accepted formats: comma-separated entries and legacy docs key net.inventoryprofiles.
-	compat := []string{
+	// Previously accepted comma-separated format.
+	for _, entry := range []string{
 		"net.vpc:view,net.nat:view",
 		"services.acl:view, services.acl:external-acl",
-	}
-	for _, entry := range compat {
+	} {
 		t.Run("compat/"+entry, func(t *testing.T) {
 			cfg := terraform.NewResourceConfigRaw(map[string]interface{}{
 				"name":   "test-group",
@@ -184,6 +188,7 @@ func TestValidateGroupPlanTime(t *testing.T) {
 		})
 	}
 
+	// Legacy docs key "net.inventoryprofiles" emits deprecation warning without error.
 	for _, entry := range []string{"net.inventoryprofiles:view", "net.inventoryprofiles:edit"} {
 		t.Run("deprecated/"+entry, func(t *testing.T) {
 			cfg := terraform.NewResourceConfigRaw(map[string]interface{}{
@@ -201,6 +206,8 @@ func TestValidateGroupPlanTime(t *testing.T) {
 	}
 
 	invalid := []string{
+		"net.main:view",
+		"services.main:edit",
 		"net.inventoryprofiles:admin",
 		"net.unknown:view",
 		"unknown:view",
@@ -235,19 +242,11 @@ func TestViewOnlyBlocksWriteOn4xSections(t *testing.T) {
 		"VPC_PEERING",
 		"DYNAMIC_VPC_GROUP",
 		"NETWORK_LINKS",
-		"REMOTE_COMMANDS",
 		"PKEY_LEDGER",
 		"SERVER_CLUSTER",
 		"SERVER_CLUSTER_TEMPLATE",
 		"DHCP",
 		"LICENSE_KEY",
-		"NOS_IMAGES",
-		"AUDIT_LOGS",
-		"EVENT_LOGS",
-		"DASHBOARD",
-		"TRAFFIC_BOARDS",
-		"MF_UPDATE",
-		"MF_REBOOT",
 	}
 	for _, sec := range mustBeReadOnly {
 		if !slices.Contains(readOnly, sec) {
@@ -255,51 +254,76 @@ func TestViewOnlyBlocksWriteOn4xSections(t *testing.T) {
 		}
 	}
 
-	mustBeVisible := []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "DHCP", "DYNAMIC_VPC_GROUP"}
+	mustBeVisible := []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "DHCP", "DYNAMIC_VPC_GROUP", "PKEY_LEDGER"}
 	for _, sec := range mustBeVisible {
 		if slices.Contains(hidden, sec) {
 			t.Errorf("expected %s to be visible (not hidden) for %v", sec, groups)
 		}
 	}
 
-	mustBeHidden := []string{"LICENSE_KEY", "NOS_IMAGES", "AUDIT_LOGS", "EVENT_LOGS", "DASHBOARD", "TRAFFIC_BOARDS", "USERS", "MF_REBOOT"}
+	mustBeHidden := []string{"LICENSE_KEY", "USERS"}
 	for _, sec := range mustBeHidden {
 		if !slices.Contains(hidden, sec) {
 			t.Errorf("expected %s in hidden list for %v", sec, groups)
 		}
 	}
+
+	// Deferred sections must never be emitted so existing groups keep their access.
+	for _, sec := range []string{"TELESCOPE", "DASHBOARD", "TRAFFIC_BOARDS", "AUDIT_LOGS", "EVENT_LOGS", "REMOTE_COMMANDS", "MF_REBOOT", "MF_UPDATE"} {
+		if slices.Contains(hidden, sec) || slices.Contains(readOnly, sec) {
+			t.Errorf("deferred section %s must not be in hidden or readOnly", sec)
+		}
+	}
 }
 
-func TestUpdateKeepsNewSectionsReadOnlyAndPreservesExistingAccess(t *testing.T) {
-	var putBody struct {
+func TestDeprecatedInventoryProfilesIsCleanNoOp(t *testing.T) {
+	params := parseGroups("net.inventoryprofiles:view")
+	exceptHidden, exceptReadOnly := makeExceptionList(params, mappings.getMap())
+	if len(exceptHidden) != 0 || len(exceptReadOnly) != 0 {
+		t.Fatalf("expected empty exception maps for deprecated no-op key, got hidden=%v readOnly=%v", exceptHidden, exceptReadOnly)
+	}
+}
+
+func TestFullEditEmitsEmptyArraysNotNull(t *testing.T) {
+	groups := []string{"services:edit", "net:edit", "accounts:edit", "settings:edit", "api:edit"}
+	params := parseGroups(strings.Join(groups, ","))
+	exceptHidden, exceptReadOnly := makeExceptionList(params, mappings.getMap())
+	hidden, readOnly := makePermLists(exceptHidden, exceptReadOnly, sectionNames)
+
+	if hidden == nil || len(hidden) != 0 {
+		t.Fatalf("expected non-nil empty hidden slice, got %#v", hidden)
+	}
+	if readOnly == nil || len(readOnly) != 0 {
+		t.Fatalf("expected non-nil empty readOnly slice, got %#v", readOnly)
+	}
+	b, _ := json.Marshal(map[string][]string{"hidden": hidden, "readOnly": readOnly})
+	if string(b) != `{"hidden":[],"readOnly":[]}` {
+		t.Fatalf("unexpected JSON for full-edit group: %s", string(b))
+	}
+}
+
+func TestCreateAndUpdateProduceIdenticalPermissions(t *testing.T) {
+	type payload struct {
 		Hidden   []string `json:"hidden"`
 		ReadOnly []string `json:"readOnly"`
 	}
-	existingHiddenJSON := `[]`
-	existingReadOnlyJSON := `["MF_REBOOT","TRAFFIC_BOARDS"]`
+	var postBody, putBody payload
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method {
-		case http.MethodGet:
-			resp, _ := json.Marshal(map[string]interface{}{
-				"isSuccess": true,
-				"data": []map[string]interface{}{{
-					"id":       42,
-					"name":     "existing-group",
-					"hidden":   existingHiddenJSON,
-					"readonly": existingReadOnlyJSON,
-				}},
-			})
-			_, _ = w.Write(resp)
+		case http.MethodPost:
+			if err := json.NewDecoder(r.Body).Decode(&postBody); err != nil {
+				t.Errorf("decode POST body: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":42}}`))
 		case http.MethodPut:
-			putBody.Hidden = nil
-			putBody.ReadOnly = nil
 			if err := json.NewDecoder(r.Body).Decode(&putBody); err != nil {
 				t.Errorf("decode PUT body: %v", err)
 			}
 			_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":42}}`))
 		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -310,73 +334,55 @@ func TestUpdateKeepsNewSectionsReadOnlyAndPreservesExistingAccess(t *testing.T) 
 		t.Fatalf("api.Client: %v", err)
 	}
 
-	t.Run("read-only update keeps 4x sections read-only and preserves UI restrictions on new top-level groups", func(t *testing.T) {
-		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
-			"name":        "read-only-example",
-			"description": "updated description",
-			"groups":      []interface{}{"services:view", "net:view"},
-		})
-		d.SetId("42")
+	rawCfg := map[string]interface{}{
+		"name":        "read-only-example",
+		"description": "desc",
+		"groups":      []interface{}{"services:view", "net:view", "net.inventoryprofiles:view"},
+	}
+	dCreate := schema.TestResourceDataRaw(t, Resource().Schema, rawCfg)
+	if err := resourceCreate(dCreate, clientset); err != nil {
+		t.Fatalf("resourceCreate: %v", err)
+	}
 
-		if err := resourceUpdate(d, clientset); err != nil {
-			t.Fatalf("resourceUpdate: %v", err)
-		}
+	dUpdate := schema.TestResourceDataRaw(t, Resource().Schema, rawCfg)
+	dUpdate.SetId("42")
+	if err := resourceUpdate(dUpdate, clientset); err != nil {
+		t.Fatalf("resourceUpdate: %v", err)
+	}
 
-		for _, sec := range []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "LICENSE_KEY", "MF_REBOOT", "TRAFFIC_BOARDS"} {
-			if !slices.Contains(putBody.ReadOnly, sec) {
-				t.Errorf("PUT readOnly missing %s; update would wipe read-only setting", sec)
-			}
+	if !slices.Equal(postBody.Hidden, putBody.Hidden) {
+		t.Fatalf("Create and Update hidden differ:\nPOST: %v\nPUT:  %v", postBody.Hidden, putBody.Hidden)
+	}
+	if !slices.Equal(postBody.ReadOnly, putBody.ReadOnly) {
+		t.Fatalf("Create and Update readOnly differ:\nPOST: %v\nPUT:  %v", postBody.ReadOnly, putBody.ReadOnly)
+	}
+	for _, sec := range []string{"VPC", "VPC_PEERING", "NETWORK_LINKS", "SERVER_CLUSTER", "SERVER_CLUSTER_TEMPLATE", "LICENSE_KEY", "DHCP", "DYNAMIC_VPC_GROUP", "PKEY_LEDGER"} {
+		if !slices.Contains(putBody.ReadOnly, sec) {
+			t.Errorf("PUT readOnly missing %s", sec)
 		}
+	}
+}
+
+func TestUpdatePropagatesHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"isSuccess":false,"message":"permission denied"}`))
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
+		"name":   "read-only-example",
+		"groups": []interface{}{"services:view", "net:view"},
 	})
+	d.SetId("42")
 
-	t.Run("existing full-edit config does not silently lose telescope or maintenance access on update", func(t *testing.T) {
-		existingHiddenJSON = `[]`
-		existingReadOnlyJSON = `[]`
-
-		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
-			"name":        "legacy-admin",
-			"description": "updated description",
-			"groups":      []interface{}{"services:edit", "net:edit", "accounts:edit", "settings:edit", "api:edit", "net.inventoryprofiles:view"},
-		})
-		d.SetId("42")
-
-		if err := resourceUpdate(d, clientset); err != nil {
-			t.Fatalf("resourceUpdate: %v", err)
-		}
-
-		for _, sec := range []string{"TELESCOPE", "DASHBOARD", "TRAFFIC_BOARDS", "AUDIT_LOGS", "EVENT_LOGS", "MAINTENANCE_FUNCTIONS", "MF_UPDATE", "MF_REBOOT", "MF_COLLECT_TECH_SUPPORT"} {
-			if slices.Contains(putBody.Hidden, sec) {
-				t.Errorf("PUT hidden unexpectedly contains %s; existing group would lose access", sec)
-			}
-			if slices.Contains(putBody.ReadOnly, sec) {
-				t.Errorf("PUT readOnly unexpectedly contains %s; existing group would lose edit access", sec)
-			}
-		}
-	})
-
-	t.Run("explicitly configured telescope or maintenancefunctions is applied on update", func(t *testing.T) {
-		existingHiddenJSON = `[]`
-		existingReadOnlyJSON = `[]`
-
-		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
-			"name":        "explicit-telescope-ro",
-			"description": "updated description",
-			"groups":      []interface{}{"services:edit", "net:edit", "telescope:view", "maintenancefunctions.reboot:view"},
-		})
-		d.SetId("42")
-
-		if err := resourceUpdate(d, clientset); err != nil {
-			t.Fatalf("resourceUpdate: %v", err)
-		}
-
-		if slices.Contains(putBody.Hidden, "TRAFFIC_BOARDS") || !slices.Contains(putBody.ReadOnly, "TRAFFIC_BOARDS") {
-			t.Errorf("expected TRAFFIC_BOARDS visible and read-only, hidden=%v readOnly=%v", putBody.Hidden, putBody.ReadOnly)
-		}
-		if !slices.Contains(putBody.Hidden, "MF_UPDATE") || !slices.Contains(putBody.ReadOnly, "MF_UPDATE") {
-			t.Errorf("expected MF_UPDATE hidden and read-only when maintenancefunctions configured without update")
-		}
-		if slices.Contains(putBody.Hidden, "MF_REBOOT") || !slices.Contains(putBody.ReadOnly, "MF_REBOOT") {
-			t.Errorf("expected MF_REBOOT visible and read-only")
-		}
-	})
+	if err := resourceUpdate(d, clientset); err == nil {
+		t.Fatalf("expected error on HTTP 403 from PUT, got nil")
+	}
 }

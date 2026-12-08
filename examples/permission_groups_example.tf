@@ -32,7 +32,6 @@ resource "netris_permission_group" "my-group" {
     "net.vpc:view",
     "net.vpcpeering:view",
     "net.dynamicvpcgroup:view",
-    "net.remotecommands:view",
     "net.pkeyledger:view",
 
     "accounts:view",
@@ -41,25 +40,9 @@ resource "netris_permission_group" "my-group" {
     "accounts.userroles:view",
     "accounts.permissiongroups:view",
 
-    "telescope:view",
-    "telescope.trafficboards:view",
-    "telescope.auditlogs:view",
-    "telescope.eventlogs:view",
-    "telescope.dashboard:view",
-
-    "maintenancefunctions:view",
-    "maintenancefunctions.update:view",
-    "maintenancefunctions.reboot:view",
-    "maintenancefunctions.collecttechsupport:view",
-    "maintenancefunctions.stopconfigenforcement:view",
-    "maintenancefunctions.startconfigenforcement:view",
-    "maintenancefunctions.reprovision:view",
-    "maintenancefunctions.restartnetrisagent:view",
-
     "settings:view",
     "settings.general:view",
     "settings.licensekey:view",
-    "settings.nosimages:view",
     "settings.whitelist:view",
     "settings.authentication:view",
     "settings.checks:view",
