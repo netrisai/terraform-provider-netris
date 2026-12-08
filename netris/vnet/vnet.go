@@ -507,6 +507,14 @@ func customizeDiff(d *schema.ResourceDiff, m interface{}) error {
 		}
 		return true
 	}
+	// When migrating an existing V-Net to dynamicvpcgroupid while vpcid is omitted in
+	// config, clear the computed state vpcid so validateDynamicVPCGroup does not reject it.
+	if d.Id() != "" && d.NewValueKnown("dynamicvpcgroupid") && d.Get("dynamicvpcgroupid").(int) > 0 && d.HasChange("dynamicvpcgroupid") && !d.HasChange("vpcid") {
+		if err := d.SetNew("vpcid", 0); err != nil {
+			return err
+		}
+	}
+
 	if err := validateDynamicVPCGroup(d.Get, known); err != nil {
 		return err
 	}
@@ -1111,6 +1119,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	gatewayMap := make(map[string]map[string]interface{})
 	siteGatewayMap := make(map[int]map[string]map[string]interface{})
 	ifaceTagsMap := make(map[string]map[string]interface{})
+	siteIfaceTagsMap := make(map[int]map[string]map[string]interface{})
 
 	for _, site := range sitesList {
 		siteIDFromState, _ := site["id"].(int)
@@ -1132,7 +1141,14 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 			ifaceTags := ifTags.(*schema.Set).List()
 			for _, ifT := range ifaceTags {
 				ifTag := ifT.(map[string]interface{})
-				ifaceTagsMap[ifTag["tag"].(string)] = ifTag
+				tagName := ifTag["tag"].(string)
+				ifaceTagsMap[tagName] = ifTag
+				if siteIDFromState > 0 {
+					if siteIfaceTagsMap[siteIDFromState] == nil {
+						siteIfaceTagsMap[siteIDFromState] = make(map[string]map[string]interface{})
+					}
+					siteIfaceTagsMap[siteIDFromState][tagName] = ifTag
+				}
 			}
 		}
 		if p, ok := site["interface"]; ok {
@@ -1184,7 +1200,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 						}
 					} else {
 						m["vlanid"] = port.Vlan
-						if groupID > 0 && port.Vlan != "1" && port.Untagged {
+						if port.Vlan != "1" && port.Untagged {
 							m["untagged"] = "yes"
 						}
 					}
@@ -1299,10 +1315,15 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 						configuredGW, configuredOK = gwsForSite[gateway.Prefix]
 					}
 					if !configuredOK {
-						// Only fall back to flat gatewayMap when no other site in state owns this prefix.
+						// Only suppress fallback when another active V-Net site that also
+						// belongs to this subnet owns this prefix (and will emit it).
+						snSiteSet := make(map[int]bool, len(sn.Sites))
+						for _, s := range sn.Sites {
+							snSiteSet[s.ID] = true
+						}
 						ownedElsewhere := false
 						for otherSiteID, otherGWs := range siteGatewayMap {
-							if otherSiteID != site.ID {
+							if otherSiteID != site.ID && vnetSiteIDs[otherSiteID] && snSiteSet[otherSiteID] {
 								if _, ok := otherGWs[gateway.Prefix]; ok {
 									ownedElsewhere = true
 									break
@@ -1358,15 +1379,38 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 		interfacePortsList := make([]interface{}, 0)
 		for _, portTag := range vnetresp.PortTags {
-			if m, ok := ifaceTagsMap[portTag.Name]; ok {
-				m["tag"] = portTag.Name
-				m["accessmode"] = portTag.AccessMode
-				interfacePortsList = append(interfacePortsList, m)
-			} else if isImport && siteIdx == 0 {
+			if !isImport && siteIfaceTagsMap[site.ID] != nil {
+				if _, ok := siteIfaceTagsMap[site.ID][portTag.Name]; ok {
+					interfacePortsList = append(interfacePortsList, map[string]interface{}{
+						"tag":        portTag.Name,
+						"accessmode": portTag.AccessMode,
+					})
+					continue
+				}
+			}
+			if isImport && siteIdx == 0 {
 				interfacePortsList = append(interfacePortsList, map[string]interface{}{
 					"tag":        portTag.Name,
 					"accessmode": portTag.AccessMode,
 				})
+			} else if !isImport && siteIdx == 0 {
+				if _, ok := ifaceTagsMap[portTag.Name]; ok {
+					ownedOnActiveSite := false
+					for activeSiteID := range vnetSiteIDs {
+						if siteIfaceTagsMap[activeSiteID] != nil {
+							if _, exists := siteIfaceTagsMap[activeSiteID][portTag.Name]; exists {
+								ownedOnActiveSite = true
+								break
+							}
+						}
+					}
+					if !ownedOnActiveSite {
+						interfacePortsList = append(interfacePortsList, map[string]interface{}{
+							"tag":        portTag.Name,
+							"accessmode": portTag.AccessMode,
+						})
+					}
+				}
 			}
 		}
 

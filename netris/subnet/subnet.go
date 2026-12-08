@@ -20,9 +20,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	stdhttp "net/http"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/netrisai/netriswebapi/http"
+	v2address "github.com/netrisai/netriswebapi/http/addresses/v2"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
 
 	api "github.com/netrisai/netriswebapi/v2"
@@ -174,18 +178,51 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
+type subnetVPCMeta struct {
+	ID  int `json:"id"`
+	Vpc struct {
+		IsSystem *bool `json:"isSystem"`
+	} `json:"vpc"`
+	Children []*subnetVPCMeta `json:"children"`
+}
+
+func getSubnetsWithVPCMeta(clientset *api.Clientset, vpcID int) ([]*ipam.IPAM, []*subnetVPCMeta, error) {
+	address := clientset.Client.URL.String() + v2address.IPAMSubnets
+	if vpcID > 0 {
+		address += fmt.Sprintf("?filterByVpc=%d", vpcID)
+	}
+	res, err := clientset.Client.Get(address)
+	if err != nil {
+		return nil, nil, fmt.Errorf("{GetSubnets} %s", err)
+	}
+	var items []*ipam.IPAM
+	if err := http.Decode(res.Data, &items); err != nil {
+		return nil, nil, fmt.Errorf("{GetSubnets} %s", err)
+	}
+	var meta []*subnetVPCMeta
+	_ = http.Decode(res.Data, &meta)
+	return items, meta, nil
+}
+
+func findSubnetVPCIsSystem(list []*subnetVPCMeta, id int) *bool {
+	for _, s := range list {
+		if s.ID == id {
+			return s.Vpc.IsSystem
+		}
+		if len(s.Children) > 0 {
+			if found := findSubnetVPCIsSystem(s.Children, id); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
 func resourceRead(d *schema.ResourceData, m interface{}) error {
 	clientset := m.(*api.Clientset)
 
 	currentVpcId := d.Get("vpcid").(int)
-	var ipams []*ipam.IPAM
-	var err error
-	if currentVpcId > 0 {
-		ipams, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
-	} else {
-		ipams, err = clientset.IPAM().GetSubnets()
-	}
-
+	ipams, meta, err := getSubnetsWithVPCMeta(clientset, currentVpcId)
 	if err != nil {
 		return err
 	}
@@ -234,9 +271,14 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if ipam.GlobalRouting && !d.Get("globalrouting").(bool) {
 		// System VPC subnets always have globalRouting forced true by the controller;
 		// skip setting it when unconfigured so default-VPC subnets do not plan drift.
-		isSystem, err := isSystemVPC(clientset, ipam.Vpc.ID)
-		if err != nil {
-			return err
+		var isSystem bool
+		if ptr := findSubnetVPCIsSystem(meta, ipam.ID); ptr != nil {
+			isSystem = *ptr
+		} else {
+			isSystem, err = isSystemVPCFallback(clientset, ipam.Vpc.ID, currentVpcId == 0)
+			if err != nil {
+				return err
+			}
 		}
 		if !isSystem {
 			err = d.Set("globalrouting", ipam.GlobalRouting)
@@ -244,7 +286,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 				return err
 			}
 		}
-	} else if currentVpcId > 0 || !ipam.GlobalRouting {
+	} else {
 		err = d.Set("globalrouting", ipam.GlobalRouting)
 		if err != nil {
 			return err
@@ -253,11 +295,23 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func isSystemVPC(clientset *api.Clientset, vpcID int) (bool, error) {
+func isSystemVPCFallback(clientset *api.Clientset, vpcID int, defaultWhenDenied bool) (bool, error) {
 	if vpcID <= 0 {
 		return false, nil
 	}
-	res, err := clientset.Client.Get(fmt.Sprintf("%s/api/v2/vpc/%d", clientset.Client.URL.String(), vpcID))
+	reply, err := clientset.Client.GetRequest(fmt.Sprintf("%s/api/v2/vpc/%d", clientset.Client.URL.String(), vpcID))
+	if err != nil {
+		return false, err
+	}
+	// Tenant-scoped accounts may not have permission to read the VPC (403/404);
+	// fall back cleanly instead of breaking subnet refresh.
+	if reply.StatusCode == stdhttp.StatusNotFound || reply.StatusCode == stdhttp.StatusForbidden {
+		return defaultWhenDenied, nil
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		return false, fmt.Errorf("failed to get VPC %d: %s", vpcID, string(reply.Data))
+	}
+	res, err := http.ParseAPIResponse(reply.Data)
 	if err != nil {
 		return false, err
 	}
@@ -367,24 +421,65 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
 	clientset := m.(*api.Clientset)
 
-	ipams, err := clientset.IPAM().GetSubnets()
-	if err != nil {
-		return []*schema.ResourceData{d}, err
-	}
-	prefix := d.Id()
-	ipam := GetByPrefix(ipams, prefix)
-	if ipam == nil {
-		return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
+	rawID := d.Id()
+	var found *ipam.IPAM
+
+	if vpcPart, prefixPart, ok := strings.Cut(rawID, ","); ok {
+		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
+		prefix := strings.TrimSpace(prefixPart)
+		if err != nil || vpcID <= 0 || prefix == "" {
+			return []*schema.ResourceData{d}, fmt.Errorf("invalid subnet import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
+		}
+		ipams, err := clientset.IPAM().GetSubnetsByVPC(vpcID)
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		found = GetByPrefix(ipams, prefix)
+		if found == nil {
+			return []*schema.ResourceData{d}, fmt.Errorf("subnet '%s' not found in VPC %d", prefix, vpcID)
+		}
+	} else {
+		prefix := rawID
+		ipams, err := clientset.IPAM().GetSubnets()
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		matches := getAllByPrefix(ipams, prefix)
+		if len(matches) == 0 {
+			return []*schema.ResourceData{d}, fmt.Errorf("subnet '%s' not found", prefix)
+		}
+		if len(matches) > 1 {
+			vpcIDs := make([]int, 0, len(matches))
+			for _, s := range matches {
+				vpcIDs = append(vpcIDs, s.Vpc.ID)
+			}
+			sort.Ints(vpcIDs)
+			return []*schema.ResourceData{d}, fmt.Errorf("multiple subnets found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
+		}
+		found = matches[0]
 	}
 
-	d.SetId(strconv.Itoa(ipam.ID))
-	if ipam.Vpc.ID > 0 {
-		if err := d.Set("vpcid", ipam.Vpc.ID); err != nil {
+	d.SetId(strconv.Itoa(found.ID))
+	if found.Vpc.ID > 0 {
+		if err := d.Set("vpcid", found.Vpc.ID); err != nil {
 			return []*schema.ResourceData{d}, err
 		}
 	}
 
 	return []*schema.ResourceData{d}, nil
+}
+
+func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
+	var out []*ipam.IPAM
+	for _, s := range list {
+		if s.Prefix == prefix && s.Type == "subnet" {
+			out = append(out, s)
+		}
+		if len(s.Children) > 0 {
+			out = append(out, getAllByPrefix(s.Children, prefix)...)
+		}
+	}
+	return out
 }
 
 func GetByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {

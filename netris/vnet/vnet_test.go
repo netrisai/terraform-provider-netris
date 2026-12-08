@@ -411,30 +411,160 @@ func TestVNetMultiSiteDoesNotDuplicateGateways(t *testing.T) {
 		})
 	}
 
-	t.Run("import_multi_site_places_gateway_and_porttag_once", func(t *testing.T) {
+	t.Run("import_multi_site_places_gateway_and_porttag_once_across_refreshes", func(t *testing.T) {
 		d := res.Data(nil)
 		d.SetId("multi-site-vnet")
 		imported, err := resourceImport(d, clientset)
 		if err != nil {
 			t.Fatalf("resourceImport: %v", err)
 		}
-		if err := resourceRead(imported[0], clientset); err != nil {
-			t.Fatalf("resourceRead: %v", err)
-		}
-		totalGWs := 0
-		totalTags := 0
-		for _, rawSite := range imported[0].Get("sites").([]interface{}) {
-			sm := rawSite.(map[string]interface{})
-			totalGWs += len(sm["gateways"].(*schema.Set).List())
-			totalTags += len(sm["interfacetag"].(*schema.Set).List())
-		}
-		if totalGWs != 1 {
-			t.Fatalf("imported total gateways = %d, want 1", totalGWs)
-		}
-		if totalTags != 1 {
-			t.Fatalf("imported total interfacetags = %d, want 1", totalTags)
+		// Run TWO consecutive refreshes to ensure interface tags and gateways are not duplicated on 2nd refresh.
+		for refresh := 1; refresh <= 2; refresh++ {
+			if err := resourceRead(imported[0], clientset); err != nil {
+				t.Fatalf("refresh %d resourceRead: %v", refresh, err)
+			}
+			totalGWs := 0
+			totalTags := 0
+			for _, rawSite := range imported[0].Get("sites").([]interface{}) {
+				sm := rawSite.(map[string]interface{})
+				totalGWs += len(sm["gateways"].(*schema.Set).List())
+				totalTags += len(sm["interfacetag"].(*schema.Set).List())
+			}
+			if totalGWs != 1 {
+				t.Fatalf("refresh %d: total gateways = %d, want 1", refresh, totalGWs)
+			}
+			if totalTags != 1 {
+				t.Fatalf("refresh %d: total interfacetags = %d, want 1", refresh, totalTags)
+			}
 		}
 	})
+
+	t.Run("refresh_interfacetag_configured_on_site_2_not_duplicated", func(t *testing.T) {
+		cfg := map[string]interface{}{
+			"name":     "multi-site-vnet",
+			"tenantid": 1,
+			"state":    "active",
+			"ipfamily": "ipv4",
+			"l3vpn":    true,
+			"sites": []interface{}{
+				map[string]interface{}{
+					"id": 1,
+					"interface": []interface{}{
+						map[string]interface{}{"name": "swp1@sw01", "vlanid": "2"},
+					},
+					"gateways": []interface{}{
+						map[string]interface{}{"prefix": "10.10.0.1/24", "dhcp": "disabled"},
+					},
+				},
+				map[string]interface{}{
+					"id": 2,
+					"interface": []interface{}{
+						map[string]interface{}{"name": "swp1@sw02", "vlanid": "2"},
+					},
+					"interfacetag": []interface{}{
+						map[string]interface{}{"tag": "zone1", "accessmode": true},
+					},
+				},
+			},
+		}
+		d := schema.TestResourceDataRaw(t, res.Schema, cfg)
+		d.SetId("42")
+
+		for refresh := 1; refresh <= 2; refresh++ {
+			if err := resourceRead(d, clientset); err != nil {
+				t.Fatalf("refresh %d resourceRead: %v", refresh, err)
+			}
+			for _, rawSite := range d.Get("sites").([]interface{}) {
+				sm := rawSite.(map[string]interface{})
+				tags := sm["interfacetag"].(*schema.Set).List()
+				if sm["id"].(int) == 1 && len(tags) != 0 {
+					t.Fatalf("refresh %d: site 1 tags = %d, want 0", refresh, len(tags))
+				}
+				if sm["id"].(int) == 2 && len(tags) != 1 {
+					t.Fatalf("refresh %d: site 2 tags = %d, want 1", refresh, len(tags))
+				}
+			}
+			diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+			if err != nil {
+				t.Fatalf("refresh %d Diff: %v", refresh, err)
+			}
+			if !diff.Empty() {
+				t.Fatalf("refresh %d expected empty diff, got: %s", refresh, diff.GoString())
+			}
+		}
+	})
+}
+
+func TestVNetMigrateExistingToDynamicVPCGroup(t *testing.T) {
+	vnetJSON := `{
+		"id": 42,
+		"name": "my-vnet",
+		"tenant": {"id": 1, "name": "Admin"},
+		"state": "active",
+		"ipFamily": "ipv4",
+		"l3vpn": true,
+		"dynamicVrf": false,
+		"vlan": 0,
+		"vxlanID": 10042,
+		"vpc": {"id": 1, "name": "System"},
+		"sites": [{"id": 1, "name": "dc1"}],
+		"ports": [
+			{"id": 158, "port": "swp1", "switchName": "sw01", "vlan": "1", "untagged": true, "site": {"id": 1, "name": "dc1"}}
+		],
+		"gateways": [],
+		"portTags": [],
+		"tags": []
+	}`
+	srv := newVNetTestServer(t, vnetJSON, 1)
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+	cfgBefore := map[string]interface{}{
+		"name":     "my-vnet",
+		"tenantid": 1,
+		"state":    "active",
+		"ipfamily": "ipv4",
+		"l3vpn":    true,
+		"sites": []interface{}{
+			map[string]interface{}{
+				"id": 1,
+				"interface": []interface{}{
+					map[string]interface{}{"name": "swp1@sw01", "vlanid": "1", "untagged": "yes"},
+				},
+			},
+		},
+	}
+	d := schema.TestResourceDataRaw(t, res.Schema, cfgBefore)
+	d.SetId("42")
+	if err := resourceRead(d, clientset); err != nil {
+		t.Fatalf("resourceRead: %v", err)
+	}
+	if got := d.Get("vpcid").(int); got != 1 {
+		t.Fatalf("vpcid = %d, want 1", got)
+	}
+
+	// User edits config to add dynamicvpcgroupid (without specifying vpcid).
+	cfgAfter := map[string]interface{}{
+		"name":              "my-vnet",
+		"tenantid":          1,
+		"state":             "active",
+		"ipfamily":          "ipv4",
+		"l3vpn":             true,
+		"dynamicvpcgroupid": 9,
+		"sites":             cfgBefore["sites"],
+	}
+	diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfgAfter), nil)
+	if err != nil {
+		t.Fatalf("Diff migrating to dynamicvpcgroupid failed: %v", err)
+	}
+	if diff.Empty() || !diff.Attributes["dynamicvpcgroupid"].RequiresNew {
+		t.Fatalf("expected ForceNew diff for dynamicvpcgroupid, got: %s", diff.GoString())
+	}
 }
 
 func TestVNetDynamicVPCGroupKeepsVpcIDUnset(t *testing.T) {

@@ -19,6 +19,7 @@ package subnet
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
@@ -220,5 +221,174 @@ func TestSubnetReadPropagatesVPCLookupError(t *testing.T) {
 	}
 	if d.Get("globalrouting").(bool) {
 		t.Fatalf("expected globalrouting to remain false on VPC lookup error")
+	}
+}
+
+func TestSubnetReadUsesEmbeddedIsSystemWithoutVPCLookup(t *testing.T) {
+	vpcCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam/subnets":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{
+				"id": 10,
+				"type": "subnet",
+				"name": "sys-sub",
+				"prefix": "10.0.0.0/24",
+				"purpose": "common",
+				"tenant": {"id": 2, "name": "TenantA"},
+				"sites": [{"id": 1, "name": "dc1"}],
+				"vpc": {"id": 1, "name": "Default", "isSystem": true},
+				"globalRouting": true
+			}]}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v2/vpc/"):
+			vpcCalls++
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"isSuccess":false,"message":"VPC with id(1) is not found."}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+	cfg := map[string]interface{}{
+		"name":     "sys-sub",
+		"prefix":   "10.0.0.0/24",
+		"tenantid": 2,
+		"purpose":  "common",
+		"siteids":  []interface{}{1},
+	}
+	d := schema.TestResourceDataRaw(t, res.Schema, cfg)
+	d.SetId("10")
+
+	for i := 1; i <= 2; i++ {
+		if err := resourceRead(d, clientset); err != nil {
+			t.Fatalf("refresh %d: resourceRead failed: %v", i, err)
+		}
+		if d.Get("globalrouting").(bool) {
+			t.Fatalf("refresh %d: expected globalrouting to stay false for system VPC", i)
+		}
+		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("refresh %d: Diff: %v", i, err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("refresh %d: expected empty diff, got %s", i, diff.GoString())
+		}
+	}
+	if vpcCalls != 0 {
+		t.Fatalf("expected 0 calls to /api/v2/vpc/* when vpc.isSystem is in /api/v2/ipam/subnets, got %d", vpcCalls)
+	}
+}
+
+func TestSubnetReadFallbackToleratesTenantScoped404And403(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam/subnets":
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{
+						"id": 10,
+						"type": "subnet",
+						"name": "sys-sub",
+						"prefix": "10.0.0.0/24",
+						"purpose": "common",
+						"tenant": {"id": 2, "name": "TenantA"},
+						"sites": [{"id": 1, "name": "dc1"}],
+						"vpc": {"id": 1, "name": "Default"},
+						"globalRouting": true
+					}]}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc/1":
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(`{"isSuccess":false,"message":"not found or forbidden"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			clientset, err := api.Client(srv.URL, "user", "pass", 5)
+			if err != nil {
+				t.Fatalf("api.Client: %v", err)
+			}
+
+			res := Resource()
+			d := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
+				"name":     "sys-sub",
+				"prefix":   "10.0.0.0/24",
+				"tenantid": 2,
+				"purpose":  "common",
+				"siteids":  []interface{}{1},
+			})
+			d.SetId("10")
+
+			if err := resourceRead(d, clientset); err != nil {
+				t.Fatalf("expected tenant-scoped %d on VPC lookup not to break refresh, got: %v", status, err)
+			}
+			if d.Get("globalrouting").(bool) {
+				t.Fatalf("expected globalrouting to stay false when VPC lookup returns %d for unconfigured vpcid", status)
+			}
+		})
+	}
+}
+
+func TestSubnetImportOverlappingPrefixesAndDisambiguation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("filterByVpc") {
+		case "":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+				{"id":10,"type":"subnet","name":"sub-v1","prefix":"10.0.0.0/24","vpc":{"id":1,"name":"System"}},
+				{"id":20,"type":"subnet","name":"sub-v5","prefix":"10.0.0.0/24","vpc":{"id":5,"name":"tenant-vpc"}},
+				{"id":21,"type":"subnet","name":"sub6-v5","prefix":"2001:db8:1::/64","vpc":{"id":5,"name":"tenant-vpc"}}
+			]}`))
+		case "5":
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+				{"id":20,"type":"subnet","name":"sub-v5","prefix":"10.0.0.0/24","vpc":{"id":5,"name":"tenant-vpc"}},
+				{"id":21,"type":"subnet","name":"sub6-v5","prefix":"2001:db8:1::/64","vpc":{"id":5,"name":"tenant-vpc"}}
+			]}`))
+		default:
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+	res := Resource()
+
+	d := res.Data(nil)
+	d.SetId("10.0.0.0/24")
+	if _, err := resourceImport(d, clientset); err == nil || !strings.Contains(err.Error(), "multiple subnets") {
+		t.Fatalf("expected ambiguity error for overlapping subnet prefix, got: %v", err)
+	}
+
+	d2 := res.Data(nil)
+	d2.SetId("5,10.0.0.0/24")
+	imported, err := resourceImport(d2, clientset)
+	if err != nil {
+		t.Fatalf("resourceImport 5,10.0.0.0/24: %v", err)
+	}
+	if imported[0].Id() != "20" || imported[0].Get("vpcid").(int) != 5 {
+		t.Fatalf("got id=%s vpcid=%d, want id=20 vpcid=5", imported[0].Id(), imported[0].Get("vpcid").(int))
+	}
+
+	d3 := res.Data(nil)
+	d3.SetId("5,2001:db8:1::/64")
+	imported, err = resourceImport(d3, clientset)
+	if err != nil {
+		t.Fatalf("resourceImport IPv6: %v", err)
+	}
+	if imported[0].Id() != "21" || imported[0].Get("vpcid").(int) != 5 {
+		t.Fatalf("got id=%s vpcid=%d, want id=21 vpcid=5", imported[0].Id(), imported[0].Get("vpcid").(int))
 	}
 }
