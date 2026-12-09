@@ -48,7 +48,15 @@ data "netris_inventory_profile" "my-profile" {
 <a id="nestedblock--fabricsettings"></a>
 ### Nested Schema for `fabricsettings`
 
-Attribute Reference entries mirror the corresponding resource block (optimise BGP overlay, MC-LAG, etc.).
+Attribute Reference:
+
+- **optimisebgpoverlay** (Boolean) Optimize BGP Overlay for leaf-spine topology.
+- **optimisebgpoverlayhypervisor** (Boolean) Required for BGP/EVPN VXLAN integration with compute hypervisor networking.
+- **numberedbgpunderlay** (Boolean) When `true`, BGP underlay sessions use p2p IPv4 addresses configured on link objects in the Netris controller; otherwise BGP unnumbered (IPv6 link-local) is used.
+- **unnumberedbgpunderlay** (Boolean, Deprecated) Use `numberedbgpunderlay` instead. BGP underlay using p2p IPv4 from link objects versus unnumbered.
+- **automaticlinkaggregation** (Boolean) Automatic single-legged link aggregation on non-backbone ports.
+- **mclag** (Boolean) Enable MC-LAG (disables EVPN-MH on the same switches).
+- **serverbasedesi** (Boolean) Enable server based ESI generation.
 
 <a id="nestedblock--gpuclustersettings"></a>
 ### Nested Schema for `gpuclustersettings`

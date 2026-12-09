@@ -151,11 +151,20 @@ func Resource() *schema.Resource {
 							Default:     false,
 							Description: "Required for BGP/EVPN VXLAN integration with compute hypervisor networking. This optimization makes sure that a large number of hypervisor virtual networking EVPN prefixes do not overflow switch TCAM.",
 						},
+						"numberedbgpunderlay": {
+							Type:          schema.TypeBool,
+							Optional:      true,
+							Computed:      true,
+							ConflictsWith: []string{"fabricsettings.0.unnumberedbgpunderlay"},
+							Description:   "When checked, BGP underlay sessions will be configured using p2p IPv4 addresses configured on link objects in the Netris controller. Otherwise, BGP unnumbered method is used and p2p ipv6 link-local addresses are used for BGP sessions. Default value is `false`.",
+						},
 						"unnumberedbgpunderlay": {
-							Type:        schema.TypeBool,
-							Optional:    true,
-							Default:     false,
-							Description: "When checked, BGP underlay sessions will be configured using p2p IPv4 addresses configured on link objects in the Netris controller. Otherwise, BGP unnumbered method is used and p2p ipv6 link-local addresses are used for BGP sessions.",
+							Type:          schema.TypeBool,
+							Optional:      true,
+							Computed:      true,
+							ConflictsWith: []string{"fabricsettings.0.numberedbgpunderlay"},
+							Deprecated:    "Use numberedbgpunderlay instead. This field will be removed in a future release.",
+							Description:   "Deprecated: use `numberedbgpunderlay` instead. When checked, BGP underlay sessions will be configured using p2p IPv4 addresses configured on link objects in the Netris controller. Otherwise, BGP unnumbered method is used and p2p ipv6 link-local addresses are used for BGP sessions. Default value is `false`.",
 						},
 						"automaticlinkaggregation": {
 							Type:        schema.TypeBool,
@@ -565,6 +574,9 @@ func Resource() *schema.Resource {
 			State: resourceImport,
 		},
 		CustomizeDiff: func(diff *schema.ResourceDiff, m interface{}) error {
+			if err := syncFabricSettingsUnderlayDiff(diff); err != nil {
+				return err
+			}
 			if _, err := parseAAA(diff); err != nil {
 				return err
 			}
@@ -572,6 +584,121 @@ func Resource() *schema.Resource {
 			return err
 		},
 	}
+}
+
+const (
+	fabricSettingsNumberedKey   = "fabricsettings.0.numberedbgpunderlay"
+	fabricSettingsUnnumberedKey = "fabricsettings.0.unnumberedbgpunderlay"
+)
+
+var fabricSettingsOtherFields = []string{
+	"fabrictype",
+	"optimisebgpoverlay",
+	"optimisebgpoverlayhypervisor",
+	"automaticlinkaggregation",
+	"mclag",
+	"serverbasedesi",
+}
+
+// syncFabricSettingsUnderlayDiff keeps numberedbgpunderlay and the deprecated
+// unnumberedbgpunderlay alias synchronized in the planned diff without creating
+// spurious diffs for pre-upgrade state on -refresh=false plans.
+func syncFabricSettingsUnderlayDiff(diff *schema.ResourceDiff) error {
+	if !diff.NewValueKnown("fabricsettings") {
+		return nil
+	}
+
+	fabricSettingsList, ok := diff.Get("fabricsettings").([]interface{})
+	if !ok || len(fabricSettingsList) == 0 {
+		return nil
+	}
+	rawBlock, ok := fabricSettingsList[0].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+
+	oldList, _ := diff.GetChange("fabricsettings")
+	oldSlice, _ := oldList.([]interface{})
+	isNewBlock := diff.Id() == "" || len(oldSlice) == 0
+
+	var (
+		targetVal bool
+		shouldSet bool
+	)
+
+	if isNewBlock {
+		if diff.Id() != "" && (!diff.NewValueKnown(fabricSettingsNumberedKey) || !diff.NewValueKnown(fabricSettingsUnnumberedKey)) {
+			return diff.SetNewComputed("fabricsettings")
+		}
+		if v, ok := diff.GetOkExists(fabricSettingsNumberedKey); ok {
+			targetVal = v.(bool)
+			shouldSet = true
+		} else if v, ok := diff.GetOkExists(fabricSettingsUnnumberedKey); ok {
+			targetVal = v.(bool)
+			shouldSet = true
+		} else if diff.Id() != "" {
+			targetVal = false
+			shouldSet = true
+		}
+	} else {
+		if !diff.NewValueKnown(fabricSettingsNumberedKey) || !diff.NewValueKnown(fabricSettingsUnnumberedKey) {
+			return diff.SetNewComputed("fabricsettings")
+		}
+		numberedChanged := diff.HasChange(fabricSettingsNumberedKey) || len(diff.GetChangedKeysPrefix(fabricSettingsNumberedKey)) > 0
+		unnumberedChanged := diff.HasChange(fabricSettingsUnnumberedKey) || len(diff.GetChangedKeysPrefix(fabricSettingsUnnumberedKey)) > 0
+		switch {
+		case numberedChanged:
+			targetVal = diff.Get(fabricSettingsNumberedKey).(bool)
+			shouldSet = true
+		case unnumberedChanged:
+			targetVal = diff.Get(fabricSettingsUnnumberedKey).(bool)
+			shouldSet = true
+		}
+	}
+
+	if !shouldSet {
+		return nil
+	}
+
+	for _, field := range fabricSettingsOtherFields {
+		if !diff.NewValueKnown("fabricsettings.0." + field) {
+			return diff.SetNewComputed("fabricsettings")
+		}
+	}
+
+	updated := make(map[string]interface{}, len(rawBlock)+2)
+	for k, v := range rawBlock {
+		updated[k] = v
+	}
+	updated["numberedbgpunderlay"] = targetVal
+	updated["unnumberedbgpunderlay"] = targetVal
+	return diff.SetNew("fabricsettings", []interface{}{updated})
+}
+
+func resolveNumberedBgpUnderlay(d *schema.ResourceData) bool {
+	if d.HasChange(fabricSettingsNumberedKey) {
+		return d.Get(fabricSettingsNumberedKey).(bool)
+	}
+	if d.HasChange(fabricSettingsUnnumberedKey) {
+		return d.Get(fabricSettingsUnnumberedKey).(bool)
+	}
+	if v, ok := d.GetOkExists(fabricSettingsNumberedKey); ok {
+		return v.(bool)
+	}
+	if v, ok := d.GetOkExists(fabricSettingsUnnumberedKey); ok {
+		return v.(bool)
+	}
+	return false
+}
+
+func syncFabricSettingsState(d *schema.ResourceData, raw map[string]interface{}, numberedBgpUnderlay bool) error {
+	updated := make(map[string]interface{}, len(raw)+2)
+	for k, v := range raw {
+		updated[k] = v
+	}
+	updated["numberedbgpunderlay"] = numberedBgpUnderlay
+	updated["unnumberedbgpunderlay"] = numberedBgpUnderlay
+	return d.Set("fabricsettings", []map[string]interface{}{updated})
 }
 
 func DiffSuppress(k, old, new string, d *schema.ResourceData) bool {
@@ -649,10 +776,11 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		fabricsettingstmp = fabricsettingsList[0].(map[string]interface{})
 	}
 
+	numberedBgpUnderlay := resolveNumberedBgpUnderlay(d)
 	fabricsettings := inventoryprofile.FabricProps{
 		OptimiseBgpOverlay:           getBool("optimisebgpoverlay", fabricsettingstmp, false),
 		OptimiseBgpOverlayHypervisor: getBool("optimisebgpoverlayhypervisor", fabricsettingstmp, false),
-		UnnumberedBgpUnderlay:        getBool("unnumberedbgpunderlay", fabricsettingstmp, false),
+		UnnumberedBgpUnderlay:        numberedBgpUnderlay,
 		AutomaticLinkAggregation:     getBool("automaticlinkaggregation", fabricsettingstmp, false),
 		MCLag:                        getBool("mclag", fabricsettingstmp, false),
 		ServerBasedESI:               getBool("serverbasedesi", fabricsettingstmp, false),
@@ -797,6 +925,11 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(idStruct.ID))
+	if len(fabricsettingsList) > 0 {
+		if err := syncFabricSettingsState(d, fabricsettingstmp, numberedBgpUnderlay); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -860,6 +993,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	fabricsettings["fabrictype"] = profile.FabricProps.FabricType
 	fabricsettings["optimisebgpoverlay"] = profile.FabricProps.OptimiseBgpOverlay
 	fabricsettings["optimisebgpoverlayhypervisor"] = profile.FabricProps.OptimiseBgpOverlayHypervisor
+	fabricsettings["numberedbgpunderlay"] = profile.FabricProps.UnnumberedBgpUnderlay
 	fabricsettings["unnumberedbgpunderlay"] = profile.FabricProps.UnnumberedBgpUnderlay
 	fabricsettings["automaticlinkaggregation"] = profile.FabricProps.AutomaticLinkAggregation
 	fabricsettings["mclag"] = profile.FabricProps.MCLag
@@ -1033,10 +1167,11 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		return defaultVal
 	}
 
+	numberedBgpUnderlay := resolveNumberedBgpUnderlay(d)
 	fabricsettings := inventoryprofile.FabricProps{
 		OptimiseBgpOverlay:           getBool("optimisebgpoverlay", fabricsettingstmp, false),
 		OptimiseBgpOverlayHypervisor: getBool("optimisebgpoverlayhypervisor", fabricsettingstmp, false),
-		UnnumberedBgpUnderlay:        getBool("unnumberedbgpunderlay", fabricsettingstmp, false),
+		UnnumberedBgpUnderlay:        numberedBgpUnderlay,
 		AutomaticLinkAggregation:     getBool("automaticlinkaggregation", fabricsettingstmp, false),
 		MCLag:                        getBool("mclag", fabricsettingstmp, false),
 		ServerBasedESI:               getBool("serverbasedesi", fabricsettingstmp, false),
@@ -1162,6 +1297,16 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 	if reply.StatusCode != 200 {
 		return fmt.Errorf(string(reply.Data))
+	}
+
+	if len(fabricsettingsList) > 0 {
+		_, hasNum := d.GetOkExists(fabricSettingsNumberedKey)
+		_, hasUnnum := d.GetOkExists(fabricSettingsUnnumberedKey)
+		if hasNum && hasUnnum {
+			if err := syncFabricSettingsState(d, fabricsettingstmp, numberedBgpUnderlay); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil

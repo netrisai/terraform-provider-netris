@@ -139,10 +139,16 @@ func DataResource() *schema.Resource {
 							Optional:    true,
 							Description: "Required for BGP/EVPN VXLAN integration with compute hypervisor networking.",
 						},
+						"numberedbgpunderlay": {
+							Type:        schema.TypeBool,
+							Optional:    true,
+							Description: "When true, BGP underlay sessions use p2p IPv4 addresses configured on link objects in the Netris controller; otherwise BGP unnumbered (IPv6 link-local) is used.",
+						},
 						"unnumberedbgpunderlay": {
 							Type:        schema.TypeBool,
 							Optional:    true,
-							Description: "BGP underlay using p2p IPv4 from link objects versus unnumbered.",
+							Deprecated:  "Use numberedbgpunderlay instead. This field will be removed in a future release.",
+							Description: "Deprecated: use `numberedbgpunderlay` instead. BGP underlay using p2p IPv4 from link objects versus unnumbered.",
 						},
 						"automaticlinkaggregation": {
 							Type:        schema.TypeBool,
@@ -560,6 +566,7 @@ func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 	fabricsettings := make(map[string]interface{})
 	fabricsettings["optimisebgpoverlay"] = profile.FabricProps.OptimiseBgpOverlay
 	fabricsettings["optimisebgpoverlayhypervisor"] = profile.FabricProps.OptimiseBgpOverlayHypervisor
+	fabricsettings["numberedbgpunderlay"] = profile.FabricProps.UnnumberedBgpUnderlay
 	fabricsettings["unnumberedbgpunderlay"] = profile.FabricProps.UnnumberedBgpUnderlay
 	fabricsettings["automaticlinkaggregation"] = profile.FabricProps.AutomaticLinkAggregation
 	fabricsettings["mclag"] = profile.FabricProps.MCLag
