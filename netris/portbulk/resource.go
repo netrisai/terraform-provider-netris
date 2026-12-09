@@ -17,11 +17,13 @@ limitations under the License.
 package portbulk
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/helper/validation"
@@ -438,23 +440,115 @@ func reset(c *api.Clientset, ids map[string]int, size int, errs *bulk.Errors) {
 }
 
 func snapshot(c *api.Clientset, batch []op, snap map[string]*port.Port, read map[int]bool) error {
+	var want []int
 	for _, o := range batch {
 		sw := o.s.switchID
 		if read[sw] {
 			continue
 		}
-		list, err := c.Port().GetBySwId(sw)
-		if err != nil {
-			return fmt.Errorf("could not read the current settings of the ports of switch %d: %s", sw, err)
-		}
 		read[sw] = true
-		for _, p := range list {
+		want = append(want, sw)
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	sort.Ints(want)
+	lists, err := readSwitches(c, want)
+	for i, sw := range want {
+		if err != nil {
+			delete(read, sw)
+			continue
+		}
+		for _, p := range lists[i] {
 			if p != nil {
 				snap[keyOf(sw, p.Port)] = p
 			}
 		}
 	}
-	return nil
+	return err
+}
+
+const (
+	switchReadChunk   = 100
+	switchReadWorkers = 8
+)
+
+var oneSwitchPerRead sync.Map
+
+func readSwitches(c *api.Clientset, ids []int) ([][]*port.Port, error) {
+	out := make([][]*port.Port, len(ids))
+	if _, single := oneSwitchPerRead.Load(c); !single && len(ids) > 1 {
+		at := make(map[int]int, len(ids))
+		for i, sw := range ids {
+			at[sw] = i
+		}
+		var err error
+		for _, ch := range bulk.Chunks(len(ids), switchReadChunk) {
+			var list []*port.Port
+			list, err = c.Port().GetBySwIds(ids[ch[0]:ch[1]])
+			if err != nil {
+				break
+			}
+			for _, p := range list {
+				if p == nil {
+					continue
+				}
+				if i, ok := at[p.Switch.ID]; ok {
+					out[i] = append(out[i], p)
+				}
+			}
+		}
+		if err == nil {
+			return out, nil
+		}
+		if !errors.Is(err, port.ErrSwitchListUnsupported) {
+			return nil, fmt.Errorf("could not read the current settings of the ports of switches %v: %s", ids, err)
+		}
+		log.Printf("[INFO] %s, reading one switch per request", err)
+		oneSwitchPerRead.Store(c, true)
+		out = make([][]*port.Port, len(ids))
+	}
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	next := make(chan int)
+	workers := switchReadWorkers
+	if workers > len(ids) {
+		workers = len(ids)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				list, err := c.Port().GetBySwId(ids[i])
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = fmt.Errorf("could not read the current settings of the ports of switch %d: %s", ids[i], err)
+				}
+				out[i] = list
+				mu.Unlock()
+			}
+		}()
+	}
+	for i := range ids {
+		mu.Lock()
+		stop := firstErr != nil
+		mu.Unlock()
+		if stop {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
 
 func restoreBody(p *port.Port) *port.PortBulkItem {

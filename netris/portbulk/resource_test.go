@@ -425,3 +425,52 @@ func TestPortIDsUnknownWhenPortAdded(t *testing.T) {
 		t.Fatalf("port_ids must be known after apply when a port is added, got %#v", a)
 	}
 }
+
+func TestCreateSnapshotsAllSwitchesInOneRead(t *testing.T) {
+	h := newHarness(t, 5, 4)
+	var ports []map[string]interface{}
+	for sw := 1; sw <= 5; sw++ {
+		ports = append(ports, prt(sw, 1, "mtu", 1500), prt(sw, 2, "mtu", 1500))
+	}
+	if err := h.apply(cfg(ports, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.c.Requests["GET /api/v2/ports"]; n != 1 {
+		t.Fatalf("expected the 5 switches to be read in one request, got %d: %v", n, h.c.Requests)
+	}
+	if p := h.port(5, 2); p.Mtu != 1500 {
+		t.Fatalf("settings not applied: %+v", p)
+	}
+}
+
+func TestCreateSnapshotFallsBackToOneSwitchPerRead(t *testing.T) {
+	h := newHarness(t, 5, 4)
+	h.c.OneSwitch = true
+	var ports []map[string]interface{}
+	for sw := 1; sw <= 5; sw++ {
+		ports = append(ports, prt(sw, 1, "mtu", 1500))
+	}
+	if err := h.apply(cfg(ports, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// one rejected multi-switch read, then one read per switch
+	if n := h.c.Requests["GET /api/v2/ports"]; n != 6 {
+		t.Fatalf("expected 1 + 5 reads, got %d: %v", n, h.c.Requests)
+	}
+	if p := h.port(3, 1); p.Mtu != 1500 {
+		t.Fatalf("settings not applied: %+v", p)
+	}
+}
+
+func TestCreateFailureRestoresWithBatchedSnapshot(t *testing.T) {
+	h := newHarness(t, 3, 4)
+	before := *h.port(2, 1)
+	h.c.Fail["swp1@sw3"] = "boom"
+	ports := []map[string]interface{}{prt(1, 1, "mtu", 1500), prt(2, 1, "mtu", 1500), prt(3, 1, "mtu", 1500)}
+	if err := h.apply(cfg(ports, map[string]interface{}{"batch_size": 2})); err == nil {
+		t.Fatal("expected the create to fail")
+	}
+	if p := h.port(2, 1); p.Mtu != before.Mtu {
+		t.Fatalf("port of the first batch not restored: %+v", p)
+	}
+}

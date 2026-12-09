@@ -73,6 +73,7 @@ type Controller struct {
 	Writes    int
 	NoBulk    bool
 	NoLookup  bool
+	OneSwitch bool
 	Hold      map[string]chan struct{}
 	deferred  map[string][]func()
 }
@@ -320,10 +321,18 @@ func (c *Controller) listPorts(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(raw)
 		ids = append(ids, id)
 	}
-	if raw := r.URL.Query().Get("switchID"); raw != "" {
-		sw, _ := strconv.Atoi(raw)
+	if raws := r.URL.Query()["switchID"]; len(raws) > 0 {
+		if len(raws) > 1 && c.OneSwitch {
+			reply(w, 400, nil, nil, `"switchID" must be a number`)
+			return
+		}
+		want := map[int]bool{}
+		for _, raw := range raws {
+			sw, _ := strconv.Atoi(raw)
+			want[sw] = true
+		}
 		for id, p := range c.Ports {
-			if p.SwitchID == sw {
+			if want[p.SwitchID] {
 				ids = append(ids, id)
 			}
 		}
