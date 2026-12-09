@@ -26,6 +26,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/l4lb"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -248,47 +249,41 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(l4lbAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.L4LB().Add(l4lbAdd)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	var id int
+	parseID := create.ParseIntID
 	if automatic {
-		err = http.Decode(data.Data, &idStruct)
-		if err != nil {
-			log.Println("[DEBUG]", err)
-			return err
-		}
-		id = idStruct.ID
-	} else {
-		err = http.Decode(data.Data, &id)
-		if err != nil {
-			log.Println("[DEBUG]", err)
-			return err
-		}
+		parseID = create.ParseObjectID
 	}
 
-	log.Println("[DEBUG] ID:", id)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_l4lb",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.L4LB().Add(l4lbAdd)
+		},
+		ParseID: parseID,
+		FindMatches: func() ([]int, error) {
+			lbs, err := clientset.L4LB().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, lb := range lbs {
+				if lb.Name != l4lbAdd.Name || lb.Site.ID != siteID ||
+					!strings.EqualFold(lb.Protocol, l4lbAdd.Protocol) || lb.Port != l4lbAdd.Port {
+					continue
+				}
+				if vpcid > 0 && lb.Vpc.ID != vpcid {
+					continue
+				}
+				if !automatic && !create.SameIP(lb.IP, frontendIP) {
+					continue
+				}
+				ids = append(ids, lb.ID)
+			}
+			return ids, nil
+		},
+	})
+	if err != nil {
+		return err
 	}
 
 	d.SetId(strconv.Itoa(id))

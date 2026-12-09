@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/route"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 )
 
 func Resource() *schema.Resource {
@@ -113,40 +114,49 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(routeAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.Route().Add(routeAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_route",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.Route().Add(routeAdd)
+		},
+		ParseID: create.ParseNamedID("staticRouteID"),
+		FindMatches: func() ([]int, error) {
+			var (
+				routes []*route.Route
+				err    error
+			)
+			if vpcid > 0 {
+				routes, err = clientset.Route().GetByVPC(vpcid)
+			} else {
+				routes, err = clientset.Route().Get()
+			}
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, r := range routes {
+				if r.SiteID != routeAdd.SiteID ||
+					!create.SameCIDR(fmt.Sprintf("%s/%d", r.Prefix, r.PrefixLength), routeAdd.Prefix) ||
+					!create.SameIP(r.NextHop, routeAdd.NextHop) {
+					continue
+				}
+				swIDs := make([]int, 0, len(r.FilteredSwitches))
+				for _, s := range r.FilteredSwitches {
+					swIDs = append(swIDs, s.ID)
+				}
+				if !create.SameIntSet(swIDs, hwIds) {
+					continue
+				}
+				ids = append(ids, r.ID)
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"staticRouteID"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	return nil
 }

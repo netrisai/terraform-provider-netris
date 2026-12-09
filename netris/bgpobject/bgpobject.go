@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/bgpobject"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -82,35 +83,28 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(objectAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.BGPObject().Add(objectAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_bgp_object",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.BGPObject().Add(objectAdd)
+		},
+		ParseID: create.ParseIntID,
+		FindMatches: func() ([]int, error) {
+			objs, err := clientset.BGPObject().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, o := range objs {
+				if o.Name == name {
+					ids = append(ids, o.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
-	}
-
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	id := 0
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &id)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", id)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
 	}
 
 	d.SetId(strconv.Itoa(id))

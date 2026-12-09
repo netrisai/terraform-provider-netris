@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/userrole"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -110,40 +111,31 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(urAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.UserRole().Add(urAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_user_role",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.UserRole().Add(urAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			roles, err := clientset.UserRole().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, r := range roles {
+				if r.Name == name {
+					ids = append(ids, r.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	return nil
 }

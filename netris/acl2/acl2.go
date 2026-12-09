@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/acl2"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
@@ -188,40 +189,34 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(acl2Create)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.ACL2().Add(acl2Create)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_acltwozero",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.ACL2().Add(acl2Create)
+		},
+		AcceptStatus: func(code int) bool {
+			return code == 200 || code == 201
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			acls, err := clientset.ACL2().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, a := range acls {
+				if a.Name == name {
+					ids = append(ids, a.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 && reply.StatusCode != 201 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	err = changeStatus(d, m)
 	if err != nil {

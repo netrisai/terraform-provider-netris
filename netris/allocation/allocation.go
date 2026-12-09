@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -92,40 +93,46 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(allAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.IPAM().AddAllocation(allAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_allocation",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.IPAM().AddAllocation(allAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			var (
+				ipams []*ipam.IPAM
+				err   error
+			)
+			if vpcid > 0 {
+				ipams, err = clientset.IPAM().GetByVPC(vpcid)
+			} else {
+				ipams, err = clientset.IPAM().Get()
+			}
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			var walk func([]*ipam.IPAM)
+			walk = func(list []*ipam.IPAM) {
+				for _, s := range list {
+					if s.Type == "allocation" && s.Name == name && create.SameCIDR(s.Prefix, prefix) {
+						ids = append(ids, s.ID)
+					}
+					if len(s.Children) > 0 {
+						walk(s.Children)
+					}
+				}
+			}
+			walk(ipams)
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	return nil
 }

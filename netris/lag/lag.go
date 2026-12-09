@@ -25,6 +25,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/port"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
@@ -165,40 +166,60 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(lagAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.Port().AddToLAG(lagAdd)
+	wantMembers := make([]string, 0, len(ports))
+	for _, p := range ports {
+		wantMembers = append(wantMembers, p.Name)
+	}
+
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_lag",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.Port().AddToLAG(lagAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			allPorts, err := clientset.Port().Get()
+			if err != nil {
+				return nil, err
+			}
+			portNames := make(map[int]string, len(allPorts))
+			for _, p := range allPorts {
+				pName := p.Info.Port
+				if pName == "" {
+					pName = p.Port_
+				}
+				if pName != "" && p.SwitchName != "" {
+					portNames[p.ID] = pName + "@" + p.SwitchName
+				}
+			}
+			var ids []int
+			for _, p := range allPorts {
+				if len(p.SlavePorts) == 0 {
+					continue
+				}
+				members := make([]string, 0, len(p.SlavePorts))
+				for _, sp := range p.SlavePorts {
+					switch {
+					case sp.Info.Port != "" && sp.SwitchName != "":
+						members = append(members, sp.Info.Port+"@"+sp.SwitchName)
+					case portNames[sp.ID] != "":
+						members = append(members, portNames[sp.ID])
+					case sp.Name != "" && p.SwitchName != "":
+						members = append(members, sp.Name+"@"+p.SwitchName)
+					}
+				}
+				if create.SameStringSet(members, wantMembers) {
+					ids = append(ids, p.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 	return nil
 }
 

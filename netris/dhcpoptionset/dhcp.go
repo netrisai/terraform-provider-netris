@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/dhcp"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 )
 
 func Resource() *schema.Resource {
@@ -180,40 +181,31 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(dhcpAdd)
 	log.Println("[DEBUG] dhcpAdd", string(js))
 
-	reply, err := clientset.DHCP().Add(dhcpAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_dhcp_option_set",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.DHCP().Add(dhcpAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			items, err := clientset.DHCP().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, item := range items {
+				if item.Name == dhcpAdd.Name {
+					ids = append(ids, item.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 	return nil
 }
 

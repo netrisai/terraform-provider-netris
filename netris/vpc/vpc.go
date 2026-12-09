@@ -23,8 +23,10 @@ import (
 	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
+	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/vpc"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 )
 
 func Resource() *schema.Resource {
@@ -142,26 +144,37 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(vpcAdd)
 	log.Println("[DEBUG] vpcAdd", string(js))
 
-	reply, err := clientset.VPC().Add(vpcAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_vpc",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.VPC().Add(vpcAdd)
+		},
+		ParseID: func(reply http.HTTPReply) (int, error) {
+			apiVPC, err := parseWriteReply(reply)
+			if err != nil {
+				return 0, err
+			}
+			return apiVPC.ID, nil
+		},
+		FindMatches: func() ([]int, error) {
+			items, err := clientset.VPC().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, item := range items {
+				if item.Name == vpcAdd.Name {
+					ids = append(ids, item.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	apiVPC, err := parseWriteReply(reply)
-	if err != nil {
-		return err
-	}
-	if apiVPC.ID <= 0 {
-		return fmt.Errorf("VPC response is missing a valid ID")
-	}
-
-	d.SetId(strconv.Itoa(apiVPC.ID))
+	d.SetId(strconv.Itoa(id))
 	return resourceRead(d, m)
 }
 
