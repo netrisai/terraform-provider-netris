@@ -74,7 +74,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	vnetsSlice, ok := vnetsUnmarshaled.([]interface{})
 	if !ok {
 		log.Println("[DEBUG] Expected []interface{} but got something else")
-		return err
+		return fmt.Errorf("vnets must be a JSON array")
 	}
 
 	serverClusterTemplateAdd := &serverclustertemplate.ServerClusterTemplateW{
@@ -180,7 +180,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	vnetsSlice, ok := vnetsUnmarshaled.([]interface{})
 	if !ok {
 		log.Println("[DEBUG] Expected []interface{} but got something else")
-		return err
+		return fmt.Errorf("vnets must be a JSON array")
 	}
 
 	serverClusterTemplateUpdate := &serverclustertemplate.ServerClusterTemplateW{

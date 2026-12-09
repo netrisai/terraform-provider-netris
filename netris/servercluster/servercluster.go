@@ -26,8 +26,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/helper/validation"
 	"github.com/netrisai/netriswebapi/http"
+	v2address "github.com/netrisai/netriswebapi/http/addresses/v2"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/servercluster"
+	sct "github.com/netrisai/netriswebapi/v2/types/serverclustertemplate"
 )
 
 func Resource() *schema.Resource {
@@ -112,10 +114,11 @@ func Resource() *schema.Resource {
 				},
 			},
 			"templateid": {
-				ForceNew:    true,
-				Required:    true,
-				Type:        schema.TypeInt,
-				Description: "ID of Server Cluster Template.",
+				ForceNew:     true,
+				Required:     true,
+				Type:         schema.TypeInt,
+				ValidateFunc: validation.IntAtLeast(1),
+				Description:  "ID of Server Cluster Template.",
 			},
 			"tags": {
 				Optional: true,
@@ -256,6 +259,45 @@ func flattenVPCMappings(mappings []servercluster.VPCMapping) []map[string]interf
 	return flattenedMappings
 }
 
+func validateServerClusterTemplateExists(clientset *api.Clientset, templateID int) error {
+	address := clientset.Client.URL.String() + v2address.ServerClusterTemplate
+	reply, err := clientset.Client.GetRequest(address)
+	if err != nil {
+		return err
+	}
+	if reply.StatusCode == 403 {
+		log.Printf("[DEBUG] Skipping server cluster template %d pre-check: permission denied (HTTP 403)", templateID)
+		return nil
+	}
+	if reply.StatusCode != 200 {
+		if len(reply.Data) > 0 {
+			return fmt.Errorf("%s", reply.Data)
+		}
+		return fmt.Errorf("failed to verify server cluster template %d: HTTP %d", templateID, reply.StatusCode)
+	}
+
+	data, err := reply.Parse()
+	if err != nil {
+		return err
+	}
+	if data == nil || !data.IsSuccess {
+		return fmt.Errorf("failed to list server cluster templates: %s", string(reply.Data))
+	}
+
+	var templates []*sct.ServerClusterTemplate
+	if err := http.Decode(data.Data, &templates); err != nil {
+		return err
+	}
+
+	for _, tmpl := range templates {
+		if tmpl != nil && tmpl.ID == templateID {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("server cluster template with ID %d not found", templateID)
+}
+
 func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG] serverclusterCreate")
 	clientset := m.(*api.Clientset)
@@ -277,6 +319,12 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	if d.Get("dynamicvpcgroupid").(int) > 0 && (d.Get("vpcid").(int) > 0 || d.Get("vpcmapping").(*schema.Set).Len() > 0) {
 		return fmt.Errorf("dynamicvpcgroupid conflicts with vpcid and configured vpcmapping")
 	}
+
+	templateID := d.Get("templateid").(int)
+	if err := validateServerClusterTemplateExists(clientset, templateID); err != nil {
+		return err
+	}
+
 	vpcMappings := expandVPCMappings(d.Get("vpcmapping").(*schema.Set).List())
 
 	sort.Ints(servers)
@@ -292,7 +340,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Site:                    servercluster.IDName{ID: d.Get("siteid").(int)},
 		VPC:                     servercluster.IDName{ID: d.Get("vpcid").(int)},
 		VPCList:                 vpcMappings,
-		SrvClusterTemplate:      servercluster.IDName{ID: d.Get("templateid").(int)},
+		SrvClusterTemplate:      servercluster.IDName{ID: templateID},
 		SrvClusterTemplateVLANs: expandVLANs(d),
 		Tags:                    tags,
 		Servers:                 sortedServers,
@@ -316,6 +364,10 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 
 	log.Println("[DEBUG]", string(reply.Data))
 
+	if reply.StatusCode != 200 {
+		return fmt.Errorf("%s", reply.Data)
+	}
+
 	idStruct := struct {
 		ID int `json:"id"`
 	}{}
@@ -333,10 +385,6 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf("%s", reply.Data)
-	}
 
 	d.SetId(strconv.Itoa(idStruct.ID))
 	return nil
