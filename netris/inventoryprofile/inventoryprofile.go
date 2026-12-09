@@ -31,8 +31,9 @@ import (
 )
 
 func Resource() *schema.Resource {
-	return &schema.Resource{
-		Description: "Creates and manages inventory profiles",
+	r := &schema.Resource{
+		Description:   "Creates and manages inventory profiles",
+		SchemaVersion: 1,
 		Schema: map[string]*schema.Schema{
 			"name": {
 				Type:        schema.TypeString,
@@ -584,6 +585,53 @@ func Resource() *schema.Resource {
 			return err
 		},
 	}
+	r.StateUpgraders = []schema.StateUpgrader{
+		{
+			Type:    resourceV0(r.Schema).CoreConfigSchema().ImpliedType(),
+			Upgrade: upgradeStateV0,
+			Version: 0,
+		},
+	}
+	return r
+}
+
+func resourceV0(v1 map[string]*schema.Schema) *schema.Resource {
+	s := make(map[string]*schema.Schema, len(v1))
+	for k, v := range v1 {
+		s[k] = v
+	}
+	fsCopy := *v1["fabricsettings"]
+	elemCopy := *fsCopy.Elem.(*schema.Resource)
+	elemSchema := make(map[string]*schema.Schema, len(elemCopy.Schema))
+	for k, v := range elemCopy.Schema {
+		if k == "numberedbgpunderlay" {
+			continue
+		}
+		elemSchema[k] = v
+	}
+	elemCopy.Schema = elemSchema
+	fsCopy.Elem = &elemCopy
+	s["fabricsettings"] = &fsCopy
+	return &schema.Resource{Schema: s}
+}
+
+// upgradeStateV0 backfills numberedbgpunderlay from unnumberedbgpunderlay on raw
+// v0 state before SDK v1 proto5 shimming coerces the missing bool attribute to false.
+func upgradeStateV0(rawState map[string]interface{}, _ interface{}) (map[string]interface{}, error) {
+	list, ok := rawState["fabricsettings"].([]interface{})
+	if !ok || len(list) == 0 {
+		return rawState, nil
+	}
+	block, ok := list[0].(map[string]interface{})
+	if !ok {
+		return rawState, nil
+	}
+	if num, hasNum := block["numberedbgpunderlay"]; !hasNum || num == nil {
+		if unnum, hasUnnum := block["unnumberedbgpunderlay"]; hasUnnum && unnum != nil {
+			block["numberedbgpunderlay"] = unnum
+		}
+	}
+	return rawState, nil
 }
 
 const (
@@ -653,6 +701,14 @@ func syncFabricSettingsUnderlayDiff(diff *schema.ResourceDiff) error {
 		case unnumberedChanged:
 			targetVal = diff.Get(fabricSettingsUnnumberedKey).(bool)
 			shouldSet = true
+		case len(diff.GetChangedKeysPrefix("")) > 0:
+			// SDK v1 proto5 fills a missing Optional+Computed bool in a planned block with false
+			// during any non-empty update; carry forward the pre-upgrade alias instead.
+			_, hasNum := diff.GetOkExists(fabricSettingsNumberedKey)
+			if unnum, hasUnnum := diff.GetOkExists(fabricSettingsUnnumberedKey); !hasNum && hasUnnum {
+				targetVal = unnum.(bool)
+				shouldSet = true
+			}
 		}
 	}
 
@@ -1300,12 +1356,8 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if len(fabricsettingsList) > 0 {
-		_, hasNum := d.GetOkExists(fabricSettingsNumberedKey)
-		_, hasUnnum := d.GetOkExists(fabricSettingsUnnumberedKey)
-		if hasNum && hasUnnum {
-			if err := syncFabricSettingsState(d, fabricsettingstmp, numberedBgpUnderlay); err != nil {
-				return err
-			}
+		if err := syncFabricSettingsState(d, fabricsettingstmp, numberedBgpUnderlay); err != nil {
+			return err
 		}
 	}
 

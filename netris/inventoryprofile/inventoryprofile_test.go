@@ -472,22 +472,24 @@ func TestFabricSettingsUnderlayPreUpgradeState(t *testing.T) {
 			}
 
 			// 3. -refresh=false updating unrelated description -> preserves pre-upgrade underlay value in PUT
-			//    and skips syncFabricSettingsState (so SDK v1 only emits flatmap zero value "false", never
-			//    overwriting planned null with "true", which would fail Terraform 1.x proto5 consistency).
+			//    syncs numberedbgpunderlay to match the pre-upgrade unnumberedbgpunderlay value so SDK v1
+			//    proto5 coercion does not synthesize numberedbgpunderlay=false and flip the controller value.
 			unrelatedCfg := baseConfig(map[string]interface{}{
 				"unnumberedbgpunderlay": initial,
 				"mclag":                 true,
 			})
 			unrelatedCfg["description"] = "updated-no-refresh"
 			stateAfterUnrelated, diffUnrelated := applyConfig(t, r, clientset, preUpgradeState(), unrelatedCfg)
-			if _, touched := diffUnrelated.Attributes["fabricsettings.0.numberedbgpunderlay"]; touched {
-				t.Fatalf("unrelated update should not diff numberedbgpunderlay on -refresh=false: %#v", diffUnrelated.Attributes)
+			if initial && (diffUnrelated.Attributes["fabricsettings.0.numberedbgpunderlay"] == nil ||
+				diffUnrelated.Attributes["fabricsettings.0.numberedbgpunderlay"].New != "true") {
+				t.Fatalf("expected unrelated -refresh=false update to carry numberedbgpunderlay=\"true\" in diff, got: %#v",
+					diffUnrelated.Attributes)
 			}
 			if got := mock.lastWireUnderlay(t, http.MethodPut); got != initial {
 				t.Fatalf("PUT unnumberedBgpUnderlay = %v, want %v", got, initial)
 			}
-			if got := stateAfterUnrelated.Attributes["fabricsettings.0.numberedbgpunderlay"]; got != "false" {
-				t.Fatalf("post-Update state should leave numberedbgpunderlay untouched at SDK zero value \"false\", got %q", got)
+			if got := stateAfterUnrelated.Attributes["fabricsettings.0.numberedbgpunderlay"]; got != initialStr {
+				t.Fatalf("post-Update state numberedbgpunderlay = %q, want %q", got, initialStr)
 			}
 			if stateAfterUnrelated.Attributes["fabricsettings.0.unnumberedbgpunderlay"] != initialStr {
 				t.Fatalf("post-Update state unnumberedbgpunderlay = %q, want %q",
@@ -870,5 +872,63 @@ func TestFabricSettingsUnderlayImportAndDataSource(t *testing.T) {
 				t.Fatalf("datasource unnumberedbgpunderlay = %v, want %v", fsMap["unnumberedbgpunderlay"], val)
 			}
 		})
+	}
+}
+
+func TestUpgradeStateV0(t *testing.T) {
+	r := Resource()
+	if err := r.InternalValidate(nil, true); err != nil {
+		t.Fatalf("Resource().InternalValidate failed: %v", err)
+	}
+	v0Type := r.StateUpgraders[0].Type
+	fsElem := v0Type.AttributeType("fabricsettings").ElementType()
+	if fsElem.HasAttribute("numberedbgpunderlay") {
+		t.Fatalf("v0 schema unexpectedly contains numberedbgpunderlay")
+	}
+	if !fsElem.HasAttribute("unnumberedbgpunderlay") {
+		t.Fatalf("v0 schema missing unnumberedbgpunderlay")
+	}
+	if _, ok := r.Schema["fabricsettings"].Elem.(*schema.Resource).Schema["numberedbgpunderlay"]; !ok {
+		t.Fatalf("resourceV0 mutated v1 schema")
+	}
+
+	got, err := upgradeStateV0(map[string]interface{}{
+		"fabricsettings": []interface{}{
+			map[string]interface{}{"unnumberedbgpunderlay": true},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("upgradeStateV0(true) failed: %v", err)
+	}
+	if block := got["fabricsettings"].([]interface{})[0].(map[string]interface{}); block["numberedbgpunderlay"] != true {
+		t.Fatalf("numberedbgpunderlay = %v, want true", block["numberedbgpunderlay"])
+	}
+
+	gotNil, err := upgradeStateV0(map[string]interface{}{
+		"fabricsettings": []interface{}{
+			map[string]interface{}{"numberedbgpunderlay": nil, "unnumberedbgpunderlay": false},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("upgradeStateV0(false) failed: %v", err)
+	}
+	if block := gotNil["fabricsettings"].([]interface{})[0].(map[string]interface{}); block["numberedbgpunderlay"] != false {
+		t.Fatalf("numberedbgpunderlay = %v, want false", block["numberedbgpunderlay"])
+	}
+
+	gotSet, err := upgradeStateV0(map[string]interface{}{
+		"fabricsettings": []interface{}{
+			map[string]interface{}{"numberedbgpunderlay": false, "unnumberedbgpunderlay": true},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("upgradeStateV0(existing) failed: %v", err)
+	}
+	if block := gotSet["fabricsettings"].([]interface{})[0].(map[string]interface{}); block["numberedbgpunderlay"] != false {
+		t.Fatalf("existing numberedbgpunderlay overwritten: %v", block["numberedbgpunderlay"])
+	}
+
+	if _, err := upgradeStateV0(map[string]interface{}{}, nil); err != nil {
+		t.Fatalf("upgradeStateV0(empty) failed: %v", err)
 	}
 }
