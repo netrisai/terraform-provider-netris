@@ -193,7 +193,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG] ID:", idStruct.ID)
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId(strconv.Itoa(idStruct.ID))
@@ -384,7 +384,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG] ID:", idStruct.ID)
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	return nil
@@ -400,7 +400,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId("")
