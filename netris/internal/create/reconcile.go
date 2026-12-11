@@ -81,6 +81,7 @@ func Execute(spec Spec) (int, error) {
 	}
 
 	// Layer 1: Pre-create baseline snapshot.
+	enterSeq, overlappedOnEnter := snapshotAmbiguous(spec.ResourceType)
 	var (
 		beforeSet   map[int]struct{}
 		beforeIDs   []int
@@ -110,7 +111,9 @@ func Execute(spec Spec) (int, error) {
 	// Track in-flight Send calls per resource type so a sibling goroutine
 	// reconciling a fast failure waits for any concurrent Send to finish and
 	// claim its HTTP 200 ID before diffing afterIDs.
-	enterInFlight(spec.ResourceType)
+	if enterInFlight(spec.ResourceType) {
+		overlappedOnEnter = true
+	}
 	inFlightDone := false
 	leaveInFlight := func(claim int) {
 		if inFlightDone {
@@ -121,7 +124,7 @@ func Execute(spec Spec) (int, error) {
 	}
 	leaveInFlightAmbiguous := func() (uint64, bool) {
 		inFlightDone = true
-		return exitInFlightAmbiguous(spec.ResourceType)
+		return exitInFlightAmbiguous(spec.ResourceType, enterSeq, overlappedOnEnter)
 	}
 	defer func() { leaveInFlight(0) }()
 
@@ -429,10 +432,20 @@ func getPollConfig() ([]time.Duration, func(time.Duration)) {
 	return delays, sleep
 }
 
-func enterInFlight(resourceType string) {
+func snapshotAmbiguous(resourceType string) (uint64, bool) {
+	claimedMu.Lock()
+	seq := ambiguousSeq[resourceType]
+	overlapped := ambiguousCount[resourceType] > 0
+	claimedMu.Unlock()
+	return seq, overlapped
+}
+
+func enterInFlight(resourceType string) bool {
 	claimedMu.Lock()
 	inFlight[resourceType]++
+	overlapped := ambiguousCount[resourceType] > 0
 	claimedMu.Unlock()
+	return overlapped
 }
 
 func exitInFlight(resourceType string, claim int) {
@@ -450,12 +463,12 @@ func exitInFlight(resourceType string, claim int) {
 	claimedMu.Unlock()
 }
 
-func exitInFlightAmbiguous(resourceType string) (uint64, bool) {
+func exitInFlightAmbiguous(resourceType string, enterSeq uint64, overlappedOnEnter bool) (uint64, bool) {
 	claimedMu.Lock()
 	ambiguousCount[resourceType]++
 	ambiguousSeq[resourceType]++
 	seq := ambiguousSeq[resourceType]
-	overlapped := ambiguousCount[resourceType] > 1
+	overlapped := overlappedOnEnter || ambiguousCount[resourceType] > 1 || seq != enterSeq+1
 	if inFlight[resourceType] > 0 {
 		inFlight[resourceType]--
 	}

@@ -680,6 +680,71 @@ func TestExecuteParallelClaimedIDsPreventsDoubleAdoption(t *testing.T) {
 		}
 	})
 
+	t.Run("straggler 504 refuses to adopt after overlapping ambiguous siblings already exited", func(t *testing.T) {
+		fastPoll(t)
+		var allInSend sync.WaitGroup
+		allInSend.Add(3)
+		var firstTwoDone sync.WaitGroup
+		firstTwoDone.Add(2)
+		releaseStraggler := make(chan struct{})
+
+		var stragglerID int
+		var stragglerErr error
+		var wg sync.WaitGroup
+
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer firstTwoDone.Done()
+				var calls int32
+				_, _ = Execute(Spec{
+					ResourceType: "netris_acl",
+					FindMatches: func() ([]int, error) {
+						if atomic.AddInt32(&calls, 1) == 1 {
+							return nil, nil
+						}
+						return []int{501}, nil
+					},
+					Send: func() (http.HTTPReply, error) {
+						allInSend.Done()
+						allInSend.Wait()
+						return http.HTTPReply{StatusCode: 504, Data: []byte(`timeout`)}, nil
+					},
+				})
+			}()
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var calls int32
+			stragglerID, stragglerErr = Execute(Spec{
+				ResourceType: "netris_acl",
+				FindMatches: func() ([]int, error) {
+					if atomic.AddInt32(&calls, 1) == 1 {
+						return nil, nil
+					}
+					return []int{501}, nil
+				},
+				Send: func() (http.HTTPReply, error) {
+					allInSend.Done()
+					allInSend.Wait()
+					<-releaseStraggler
+					return http.HTTPReply{StatusCode: 504, Data: []byte(`timeout`)}, nil
+				},
+			})
+		}()
+
+		firstTwoDone.Wait()
+		close(releaseStraggler)
+		wg.Wait()
+
+		if stragglerID != 0 || stragglerErr == nil {
+			t.Fatalf("expected straggler to refuse adoption after overlapping 504s exited, got (%d, %v)", stragglerID, stragglerErr)
+		}
+	})
+
 	t.Run("overlapping 500 and 502 siblings return their own errors with no adoption", func(t *testing.T) {
 		fastPoll(t)
 		var bothInSend sync.WaitGroup
