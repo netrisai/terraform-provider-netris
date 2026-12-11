@@ -67,7 +67,7 @@ resource "netris_bgp" "my-bgp" {
 - **prependoutbound** (Number) Number of times to prepend self AS to as-path being advertised to neighbors. Default value is `0`.
 - **sendbgpcommunity** (List of String) Send BGP Community Unconditionally advertise defined list of BGP communities towards BGP neighbor. Format: AA:NN Community number in AA:NN format (where AA and NN are (0-65535)) or local-AS. Example `["65501:777"]`.
 - **state** (String) Valid value is `enabled` or `disabled`; enabled - initiating and waiting for BGP connections, disabled - disable Layer-2 tunnel and Layer-3 address. Default value is `enabled`.
-- **vlanid** (Number) VLAN ID for tagging BGP neighbor facing ethernet frames. Valid values should be in range 2-4094.
+- **vlanid** (Number) VLAN ID for tagging BGP neighbor facing ethernet frames. Valid values should be in range 2-4094. Optional and computed; when omitted on port-based sessions, preserves the controller-assigned VLAN ID.
 - **untagged** (Boolean) Untag the ethernet frames on BGP neighbor facing ethernet.
 - **vnetid** (Number) Existing VNet service ID to terminate E-BGP on. Can't be used together `portid`.
 - **weight** (Number) BGP session weight. Default value is `0`.
@@ -77,3 +77,17 @@ resource "netris_bgp" "my-bgp" {
 - **connecttimer** (Number) Connect timer is the amount of time in seconds which BGP waits between connection attempts to a neighbor. Default value is `10`.
 - **bfd** (String) Valid value is `enabled` or `disabled`. Default value is `disabled`.
 - **removeprivateas** (String) When Enabled, Netris will remove all private ASNs from the AS path when advertising routes to a BGP neighbor. Valid value is `enabled` or `disabled`. Default value is `enabled`.
+
+## Import
+
+BGP sessions can be imported by name:
+
+```shell
+terraform import netris_bgp.my_bgp my-bgp
+```
+
+When multiple VPCs contain a BGP session with the same name, or when importing with a tenant-scoped account without VPC list permission, prefix the name with the VPC ID:
+
+```shell
+terraform import netris_bgp.my_bgp "2,my-bgp"
+```
