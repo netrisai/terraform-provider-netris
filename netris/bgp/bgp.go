@@ -21,12 +21,15 @@ import (
 	"fmt"
 	"log"
 	"net"
+	stdhttp "net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/bgp"
+	v2vpc "github.com/netrisai/netriswebapi/v2/types/vpc"
 	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
@@ -74,7 +77,17 @@ func Resource() *schema.Resource {
 				Description: "Existing VNet service ID to terminate E-BGP on. Can't be used together `portid`.",
 			},
 			"vlanid": {
-				Optional:    true,
+				Optional: true,
+				Computed: true,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					if new != "0" {
+						return false
+					}
+					if d.Get("portid").(int) == 0 && d.Get("vnetid").(int) > 0 {
+						return old != "" && old != "0"
+					}
+					return d.Get("untagged").(bool) && old == "1"
+				},
 				Type:        schema.TypeInt,
 				Description: "VLAN ID for tagging BGP neighbor facing ethernet frames. Valid values should be in range 2-4094.",
 			},
@@ -107,6 +120,9 @@ func Resource() *schema.Resource {
 				Type:        schema.TypeString,
 				Description: "Local Autonomous System Number for the BGP speaker",
 				Default:     "public-as",
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return old == "public-as" && new == ""
+				},
 			},
 			"state": {
 				Optional:     true,
@@ -227,8 +243,12 @@ func Resource() *schema.Resource {
 				},
 			},
 			"vpcid": {
-				ForceNew:    true,
-				Optional:    true,
+				ForceNew: true,
+				Optional: true,
+				Computed: true,
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return old != "" && old != "0" && new == "0"
+				},
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the BGP will be created in the VPC marked as a default.",
 			},
@@ -303,6 +323,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		portID = v
 	} else if v := d.Get("vnetid").(int); v > 0 {
 		vnetID = v
+		vlanID = 0
 	}
 
 	localIPString := d.Get("localip").(string)
@@ -366,6 +387,11 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Connect: d.Get("connecttimer").(int),
 	}
 
+	localAsn := d.Get("localasn").(string)
+	if localAsn == "" {
+		localAsn = "public-as"
+	}
+
 	bgpAdd := &bgp.EBGPAdd{
 		Name:               d.Get("name").(string),
 		Site:               bgp.IDName{ID: siteID},
@@ -375,7 +401,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Bfd:                d.Get("bfd").(string),
 		BgpCommunity:       strings.Join(communityArr, "\n"),
 		Description:        d.Get("description").(string),
-		LocalAsn:           d.Get("localasn").(string),
+		LocalAsn:           localAsn,
 		IPFamily:           ipVersion,
 		LocalIP:            localIP.String(),
 		RemoteIP:           remoteIP.String(),
@@ -480,6 +506,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if bgp == nil {
+		d.SetId("")
 		return nil
 	}
 
@@ -506,15 +533,16 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		if err != nil {
 			return err
 		}
+		err = d.Set("vlanid", 0)
+		if err != nil {
+			return err
+		}
 	} else {
 		err := d.Set("portid", bgp.Port.ID)
 		if err != nil {
 			return err
 		}
-	}
-
-	if d.Get("vlanid").(int) > 0 {
-		err := d.Set("vlanid", bgp.Vlan)
+		err = d.Set("vlanid", bgp.Vlan)
 		if err != nil {
 			return err
 		}
@@ -548,7 +576,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	err = d.Set("localasn", bgp.LocalAsn)
+	localAsn := bgp.LocalAsn
+	if localAsn == "" {
+		localAsn = "public-as"
+	}
+	err = d.Set("localasn", localAsn)
 	if err != nil {
 		return err
 	}
@@ -645,7 +677,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
-	if currentVpcId > 0 {
+	if bgp.Vpc.ID > 0 {
 		err = d.Set("vpcid", bgp.Vpc.ID)
 		if err != nil {
 			return err
@@ -705,6 +737,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		portID = v
 	} else if v := d.Get("vnetid").(int); v > 0 {
 		vnetID = v
+		vlanID = 0
 	}
 
 	localIPString := d.Get("localip").(string)
@@ -770,6 +803,11 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		Connect: d.Get("connecttimer").(int),
 	}
 
+	localAsn := d.Get("localasn").(string)
+	if localAsn == "" {
+		localAsn = "public-as"
+	}
+
 	bgpUpdate := &bgp.EBGPUpdate{
 		Name:               d.Get("name").(string),
 		Site:               bgp.IDName{ID: siteID},
@@ -779,7 +817,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		BgpPassword:        d.Get("bgppassword").(string),
 		BgpCommunity:       strings.Join(communityArr, "\n"),
 		Description:        d.Get("description").(string),
-		LocalAsn:           d.Get("localasn").(string),
+		LocalAsn:           localAsn,
 		IPFamily:           ipVersion,
 		LocalIP:            localIP.String(),
 		RemoteIP:           remoteIP.String(),
@@ -852,6 +890,12 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		return fmt.Errorf("%s", reply.Data)
 	}
 
+	if vnetID > 0 {
+		if err := d.Set("vlanid", 0); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -879,15 +923,106 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	return false, nil
 }
 
+func listVPCsForImport(clientset *api.Clientset) ([]*v2vpc.VPC, error) {
+	reply, err := clientset.Client.GetRequest(clientset.Client.URL.String() + "/api/v2/vpc")
+	if err != nil {
+		return nil, err
+	}
+	// Tenant-scoped accounts may not have permission to list VPCs (403/404);
+	// fall back to the default VPC lookup instead of failing import.
+	if reply.StatusCode == stdhttp.StatusForbidden || reply.StatusCode == stdhttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		return nil, fmt.Errorf("{GetVPC} HTTP status %d: %s", reply.StatusCode, string(reply.Data))
+	}
+	apiRes, err := reply.Parse()
+	if err != nil {
+		return nil, err
+	}
+	var vpcs []*v2vpc.VPC
+	if err := http.Decode(apiRes.Data, &vpcs); err != nil {
+		return nil, err
+	}
+	return vpcs, nil
+}
+
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
 	clientset := m.(*api.Clientset)
 
-	bgps, _ := clientset.BGP().Get()
-	name := d.Id()
-	for _, bgp := range bgps {
-		if bgp.Name == name {
-			d.SetId(strconv.Itoa(bgp.ID))
-			return []*schema.ResourceData{d}, nil
+	rawID := d.Id()
+	var found *bgp.EBGP
+
+	if vpcPart, namePart, ok := strings.Cut(rawID, ","); ok {
+		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
+		name := strings.TrimSpace(namePart)
+		if err != nil || vpcID <= 0 || name == "" {
+			return []*schema.ResourceData{d}, fmt.Errorf("invalid bgp import ID %q: expected \"<name>\" or \"<vpcid>,<name>\"", rawID)
+		}
+		vpcBGPs, err := clientset.BGP().GetByVpc(vpcID)
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		for _, b := range vpcBGPs {
+			if b.Name == name {
+				found = b
+				break
+			}
+		}
+		if found == nil {
+			return []*schema.ResourceData{d}, fmt.Errorf("bgp '%s' not found in VPC %d", name, vpcID)
+		}
+	} else {
+		name := rawID
+		defaultBGPs, err := clientset.BGP().Get()
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		seenIDs := make(map[int]bool)
+		var matches []*bgp.EBGP
+		addMatches := func(list []*bgp.EBGP) {
+			for _, b := range list {
+				if b.Name == name && !seenIDs[b.ID] {
+					seenIDs[b.ID] = true
+					matches = append(matches, b)
+				}
+			}
+		}
+		addMatches(defaultBGPs)
+
+		vpcs, err := listVPCsForImport(clientset)
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		for _, v := range vpcs {
+			if v.IsDefault {
+				continue
+			}
+			vpcBGPs, err := clientset.BGP().GetByVpc(v.ID)
+			if err != nil {
+				return []*schema.ResourceData{d}, err
+			}
+			addMatches(vpcBGPs)
+		}
+
+		if len(matches) == 0 {
+			return []*schema.ResourceData{d}, fmt.Errorf("bgp '%s' not found", name)
+		}
+		if len(matches) > 1 {
+			vpcIDs := make([]int, 0, len(matches))
+			for _, b := range matches {
+				vpcIDs = append(vpcIDs, b.Vpc.ID)
+			}
+			sort.Ints(vpcIDs)
+			return []*schema.ResourceData{d}, fmt.Errorf("multiple bgp sessions found for name %q in VPCs %v; import using \"<vpcid>,%s\"", name, vpcIDs, name)
+		}
+		found = matches[0]
+	}
+
+	d.SetId(strconv.Itoa(found.ID))
+	if found.Vpc.ID > 0 {
+		if err := d.Set("vpcid", found.Vpc.ID); err != nil {
+			return []*schema.ResourceData{d}, err
 		}
 	}
 
