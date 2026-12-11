@@ -79,7 +79,13 @@ func Resource() *schema.Resource {
 				Optional: true,
 				Computed: true,
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
-					return d.Get("vnetid").(int) == 0 && old != "" && old != "0" && new == "0"
+					if new != "0" {
+						return false
+					}
+					if d.Get("portid").(int) == 0 && d.Get("vnetid").(int) > 0 {
+						return old != "" && old != "0"
+					}
+					return d.Get("untagged").(bool) && old == "1"
 				},
 				Type:        schema.TypeInt,
 				Description: "VLAN ID for tagging BGP neighbor facing ethernet frames. Valid values should be in range 2-4094.",
@@ -880,6 +886,12 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 	if reply.StatusCode != 200 {
 		return fmt.Errorf(string(reply.Data))
+	}
+
+	if vnetID > 0 {
+		if err := d.Set("vlanid", 0); err != nil {
+			return err
+		}
 	}
 
 	return nil

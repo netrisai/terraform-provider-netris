@@ -67,8 +67,10 @@ func TestBGPImportPreservesVlanIDLocalASNAndVPCID(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		apiVlan        int
+		apiUntagged    bool
 		apiLocalAsn    string
 		configVlan     *int
+		configUntagged *bool
 		configLocalAsn *string
 		configVpcID    *int
 	}{
@@ -112,10 +114,12 @@ func TestBGPImportPreservesVlanIDLocalASNAndVPCID(t *testing.T) {
 			apiLocalAsn: "",
 		},
 		{
-			name:        "vlan neighbor with explicit vlanid = 0 in config",
-			apiVlan:     300,
-			apiLocalAsn: "",
-			configVlan:  intPtr(0),
+			name:           "untagged default vlan 1 neighbor with explicit vlanid = 0 in config",
+			apiVlan:        1,
+			apiUntagged:    true,
+			apiLocalAsn:    "",
+			configVlan:     intPtr(0),
+			configUntagged: boolPtr(true),
 		},
 		{
 			name:        "default VPC neighbor with explicit vpcid = 1 in config",
@@ -144,6 +148,7 @@ func TestBGPImportPreservesVlanIDLocalASNAndVPCID(t *testing.T) {
 						"data": []map[string]interface{}{
 							sampleBGP(map[string]interface{}{
 								"vlan":     tc.apiVlan,
+								"untagged": tc.apiUntagged,
 								"localAsn": tc.apiLocalAsn,
 							}),
 						},
@@ -201,6 +206,9 @@ func TestBGPImportPreservesVlanIDLocalASNAndVPCID(t *testing.T) {
 			}
 			if tc.configVlan != nil {
 				cfg["vlanid"] = *tc.configVlan
+			}
+			if tc.configUntagged != nil {
+				cfg["untagged"] = *tc.configUntagged
 			}
 			if tc.configLocalAsn != nil {
 				cfg["localasn"] = *tc.configLocalAsn
@@ -393,6 +401,319 @@ func TestBGPVNetAndUntaggedUpdateVlanHandling(t *testing.T) {
 		}
 		if lastPut["localAsn"].(string) != "public-as" {
 			t.Fatalf("PUT sent localAsn=%v, want public-as", lastPut["localAsn"])
+		}
+	})
+
+	t.Run("vnetid > 0 suppresses stale vlanid diff when config sets vlanid = 0", func(t *testing.T) {
+		res := Resource()
+		state := &terraform.InstanceState{
+			ID: "15",
+			Attributes: map[string]string{
+				"name":                 "peer-1",
+				"siteid":               "1",
+				"hardware":             "sw1",
+				"vnetid":               "42",
+				"vlanid":               "10",
+				"localip":              "172.16.0.1/30",
+				"remoteip":             "172.16.0.2/30",
+				"neighboras":           "65100",
+				"state":                "enabled",
+				"localasn":             "public-as",
+				"removeprivateas":      "enabled",
+				"bfd":                  "disabled",
+				"hellotimer":           "3",
+				"holdtimer":            "10",
+				"connecttimer":         "10",
+				"prefixlistinbound.#":  "0",
+				"prefixlistoutbound.#": "0",
+				"sendbgpcommunity.#":   "0",
+			},
+		}
+		cfg := map[string]interface{}{
+			"name":       "peer-1",
+			"siteid":     1,
+			"hardware":   "sw1",
+			"vnetid":     42,
+			"vlanid":     0,
+			"localip":    "172.16.0.1/30",
+			"remoteip":   "172.16.0.2/30",
+			"neighboras": 65100,
+			"state":      "enabled",
+		}
+		diff, err := res.Diff(state, terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff for vnetid > 0 with vlanid = 0, got: %s", diff.GoString())
+		}
+	})
+
+	t.Run("port BGP with vlanid 1 and untagged true suppresses explicit vlanid = 0", func(t *testing.T) {
+		res := Resource()
+		state := &terraform.InstanceState{
+			ID: "15",
+			Attributes: map[string]string{
+				"name":                 "peer-1",
+				"siteid":               "1",
+				"hardware":             "sw1",
+				"portid":               "50",
+				"vlanid":               "1",
+				"untagged":             "true",
+				"localip":              "172.16.0.1/30",
+				"remoteip":             "172.16.0.2/30",
+				"neighboras":           "65100",
+				"state":                "enabled",
+				"localasn":             "public-as",
+				"removeprivateas":      "enabled",
+				"bfd":                  "disabled",
+				"hellotimer":           "3",
+				"holdtimer":            "10",
+				"connecttimer":         "10",
+				"prefixlistinbound.#":  "0",
+				"prefixlistoutbound.#": "0",
+				"sendbgpcommunity.#":   "0",
+			},
+		}
+		cfg := map[string]interface{}{
+			"name":       "peer-1",
+			"siteid":     1,
+			"hardware":   "sw1",
+			"portid":     50,
+			"vlanid":     0,
+			"untagged":   true,
+			"localip":    "172.16.0.1/30",
+			"remoteip":   "172.16.0.2/30",
+			"neighboras": 65100,
+			"state":      "enabled",
+		}
+		diff, err := res.Diff(state, terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff for untagged port vlanid 1 with config vlanid = 0, got: %s", diff.GoString())
+		}
+	})
+
+	t.Run("tagged port BGP reset to vlanid = 0 with untagged = true is not suppressed and sends vlan 0", func(t *testing.T) {
+		var lastPut map[string]interface{}
+		apiVlan := 100
+		apiUntagged := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/sites":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"site-1"}]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ebgp":
+				resp, _ := json.Marshal(map[string]interface{}{
+					"isSuccess": true,
+					"data": []map[string]interface{}{
+						sampleBGP(map[string]interface{}{
+							"vlan":     apiVlan,
+							"untagged": apiUntagged,
+						}),
+					},
+				})
+				_, _ = w.Write(resp)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/hw":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":7,"name":"sw1"}]}`))
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/ebgp/15":
+				if err := json.NewDecoder(r.Body).Decode(&lastPut); err != nil {
+					t.Errorf("decode PUT: %v", err)
+				}
+				// Controller normalizes untagged vlan 0 to vlan 1 on port-based sessions.
+				apiVlan = 1
+				apiUntagged = true
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":15}}`))
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cs, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		res := Resource()
+		d := res.Data(nil)
+		d.SetId("15")
+		if err := resourceRead(d, cs); err != nil {
+			t.Fatalf("resourceRead: %v", err)
+		}
+
+		cfg := map[string]interface{}{
+			"name":        "peer-1",
+			"siteid":      1,
+			"hardware":    "sw1",
+			"portid":      50,
+			"vlanid":      0,
+			"untagged":    true,
+			"localip":     "172.16.0.1/30",
+			"remoteip":    "172.16.0.2/30",
+			"neighboras":  65100,
+			"description": "uplink",
+			"state":       "enabled",
+		}
+		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+		vlanDiff, ok := diff.Attributes["vlanid"]
+		if !ok || vlanDiff.Old != "100" || vlanDiff.New != "0" {
+			t.Fatalf("expected vlanid diff 100 -> 0, got: %s", diff.GoString())
+		}
+
+		dUpd, err := schema.InternalMap(res.Schema).Data(d.State(), diff)
+		if err != nil {
+			t.Fatalf("Data: %v", err)
+		}
+		if err := resourceUpdate(dUpd, cs); err != nil {
+			t.Fatalf("resourceUpdate: %v", err)
+		}
+		rawVlan, present := lastPut["vlan"]
+		if !present || int(rawVlan.(float64)) != 0 {
+			t.Fatalf("PUT vlan = %v (present=%v), want 0", rawVlan, present)
+		}
+		if untagged, _ := lastPut["untagged"].(bool); !untagged {
+			t.Fatalf("PUT untagged = %v, want true", lastPut["untagged"])
+		}
+
+		// Subsequent refresh receiving normalized vlan=1 must stay diff-free against vlanid=0.
+		if err := resourceRead(dUpd, cs); err != nil {
+			t.Fatalf("post-update resourceRead: %v", err)
+		}
+		afterDiff, err := res.Diff(dUpd.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("post-update Diff: %v", err)
+		}
+		if !afterDiff.Empty() {
+			t.Fatalf("expected empty diff after controller normalized vlan to 1, got: %s", afterDiff.GoString())
+		}
+	})
+
+	t.Run("native-vlan untagged port BGP keeps explicit vlanid = 100 diff-free", func(t *testing.T) {
+		res := Resource()
+		state := &terraform.InstanceState{
+			ID: "15",
+			Attributes: map[string]string{
+				"name":                 "peer-1",
+				"siteid":               "1",
+				"hardware":             "sw1",
+				"portid":               "50",
+				"vlanid":               "100",
+				"untagged":             "true",
+				"localip":              "172.16.0.1/30",
+				"remoteip":             "172.16.0.2/30",
+				"neighboras":           "65100",
+				"state":                "enabled",
+				"localasn":             "public-as",
+				"removeprivateas":      "enabled",
+				"bfd":                  "disabled",
+				"hellotimer":           "3",
+				"holdtimer":            "10",
+				"connecttimer":         "10",
+				"prefixlistinbound.#":  "0",
+				"prefixlistoutbound.#": "0",
+				"sendbgpcommunity.#":   "0",
+			},
+		}
+		cfg := map[string]interface{}{
+			"name":       "peer-1",
+			"siteid":     1,
+			"hardware":   "sw1",
+			"portid":     50,
+			"vlanid":     100,
+			"untagged":   true,
+			"localip":    "172.16.0.1/30",
+			"remoteip":   "172.16.0.2/30",
+			"neighboras": 65100,
+			"state":      "enabled",
+		}
+		diff, err := res.Diff(state, terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff for native-vlan untagged trunk, got: %s", diff.GoString())
+		}
+	})
+
+	t.Run("switching portid to vnetid clears stale vlanid in state", func(t *testing.T) {
+		var lastPut map[string]interface{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/sites":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"site-1"}]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ebgp":
+				resp, _ := json.Marshal(map[string]interface{}{
+					"isSuccess": true,
+					"data":      []map[string]interface{}{sampleBGP(map[string]interface{}{"vlan": 120})},
+				})
+				_, _ = w.Write(resp)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/hw":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":7,"name":"sw1"}]}`))
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/ebgp/15":
+				if err := json.NewDecoder(r.Body).Decode(&lastPut); err != nil {
+					t.Errorf("decode PUT: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":15}}`))
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cs, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		res := Resource()
+		d := res.Data(nil)
+		d.SetId("15")
+		if err := resourceRead(d, cs); err != nil {
+			t.Fatalf("resourceRead: %v", err)
+		}
+		if got := d.Get("vlanid").(int); got != 120 {
+			t.Fatalf("initial vlanid = %d, want 120", got)
+		}
+
+		cfg := map[string]interface{}{
+			"name":        "peer-1",
+			"siteid":      1,
+			"hardware":    "sw1",
+			"vnetid":      42,
+			"localip":     "172.16.0.1/30",
+			"remoteip":    "172.16.0.2/30",
+			"neighboras":  65100,
+			"description": "uplink",
+			"state":       "enabled",
+		}
+		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+		dUpd, err := schema.InternalMap(res.Schema).Data(d.State(), diff)
+		if err != nil {
+			t.Fatalf("Data: %v", err)
+		}
+		if err := resourceUpdate(dUpd, cs); err != nil {
+			t.Fatalf("resourceUpdate: %v", err)
+		}
+		if rawVlan, present := lastPut["vlan"]; !present || int(rawVlan.(float64)) != 0 {
+			t.Fatalf("PUT vlan = %v (present=%v), want 0", rawVlan, present)
+		}
+		if got := dUpd.Get("vlanid").(int); got != 0 {
+			t.Fatalf("state vlanid after portid -> vnetid update = %d, want 0", got)
+		}
+		if got := dUpd.State().Attributes["vlanid"]; got != "0" {
+			t.Fatalf("state attribute vlanid = %q, want \"0\"", got)
 		}
 	})
 }
@@ -594,5 +915,6 @@ func TestBGPImportMultiVPCAndErrorHandling(t *testing.T) {
 	})
 }
 
+func boolPtr(v bool) *bool    { return &v }
 func intPtr(v int) *int       { return &v }
 func strPtr(v string) *string { return &v }
