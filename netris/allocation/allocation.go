@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
@@ -53,8 +55,12 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the allocation will be created in the VPC marked as a default.",
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Id() != "" && new == "0"
+				},
 			},
 		},
 		Create: resourceCreate,
@@ -159,7 +165,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if currentVpcId > 0 {
+	if currentVpcId > 0 && ipam.Vpc.ID > 0 {
 		err = d.Set("vpcid", ipam.Vpc.ID)
 		if err != nil {
 			return err
@@ -244,19 +250,93 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	log.Println("[DEBUG] allocation resourceImport")
 	clientset := m.(*api.Clientset)
 
-	ipams, err := clientset.IPAM().Get()
-	if err != nil {
-		return []*schema.ResourceData{d}, err
-	}
-	prefix := d.Id()
-	ipam := getByPrefix(ipams, prefix)
-	if ipam == nil {
-		return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
+	rawID := d.Id()
+	var found *ipam.IPAM
+
+	// Support explicit "<vpcid>,<prefix>" import ID (IPv6-safe delimiter) to disambiguate
+	// overlapping prefixes across VPCs without needing VPC list permission.
+	if vpcPart, prefixPart, ok := strings.Cut(rawID, ","); ok {
+		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
+		prefix := strings.TrimSpace(prefixPart)
+		if err != nil || vpcID <= 0 || prefix == "" {
+			return []*schema.ResourceData{d}, fmt.Errorf("invalid allocation import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
+		}
+		vpcIPAMs, err := clientset.IPAM().GetByVPC(vpcID)
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		found = getByPrefix(vpcIPAMs, prefix)
+		if found == nil {
+			return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
+		}
+	} else {
+		prefix := rawID
+		defaultIPAMs, err := clientset.IPAM().Get()
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		seenIDs := make(map[int]bool)
+		var matches []*ipam.IPAM
+		addMatches := func(list []*ipam.IPAM) {
+			for _, a := range getAllByPrefix(list, prefix) {
+				if !seenIDs[a.ID] {
+					seenIDs[a.ID] = true
+					matches = append(matches, a)
+				}
+			}
+		}
+		addMatches(defaultIPAMs)
+
+		vpcs, err := clientset.VPC().Get()
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		for _, v := range vpcs {
+			if v.IsDefault {
+				continue
+			}
+			vpcIPAMs, err := clientset.IPAM().GetByVPC(v.ID)
+			if err != nil {
+				return []*schema.ResourceData{d}, err
+			}
+			addMatches(vpcIPAMs)
+		}
+
+		if len(matches) == 0 {
+			return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
+		}
+		if len(matches) > 1 {
+			vpcIDs := make([]int, 0, len(matches))
+			for _, a := range matches {
+				vpcIDs = append(vpcIDs, a.Vpc.ID)
+			}
+			sort.Ints(vpcIDs)
+			return []*schema.ResourceData{d}, fmt.Errorf("multiple allocations found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
+		}
+		found = matches[0]
 	}
 
-	d.SetId(strconv.Itoa(ipam.ID))
+	d.SetId(strconv.Itoa(found.ID))
+	if found.Vpc.ID > 0 {
+		if err := d.Set("vpcid", found.Vpc.ID); err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+	}
 
 	return []*schema.ResourceData{d}, nil
+}
+
+func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
+	var out []*ipam.IPAM
+	for _, s := range list {
+		if s.Prefix == prefix && s.Type == "allocation" {
+			out = append(out, s)
+		}
+		if len(s.Children) > 0 {
+			out = append(out, getAllByPrefix(s.Children, prefix)...)
+		}
+	}
+	return out
 }
 
 func getByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {

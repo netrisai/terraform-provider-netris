@@ -254,8 +254,12 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the V-Net will be created in the VPC marked as a default.",
+				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
+					return d.Id() != "" && new == "0"
+				},
 			},
 			"vxlanid": {
 				Optional:    true,
@@ -503,6 +507,14 @@ func customizeDiff(d *schema.ResourceDiff, m interface{}) error {
 		}
 		return true
 	}
+	// When migrating an existing V-Net to dynamicvpcgroupid while vpcid is omitted in
+	// config, clear the computed state vpcid so validateDynamicVPCGroup does not reject it.
+	if d.Id() != "" && d.NewValueKnown("dynamicvpcgroupid") && d.Get("dynamicvpcgroupid").(int) > 0 && d.HasChange("dynamicvpcgroupid") && !d.HasChange("vpcid") {
+		if err := d.SetNew("vpcid", 0); err != nil {
+			return err
+		}
+	}
+
 	if err := validateDynamicVPCGroup(d.Get, known); err != nil {
 		return err
 	}
@@ -1075,9 +1087,13 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
+	vpcID := vnetresp.Vpc.ID
+	if vpcID == 0 {
+		vpcID = currentVpcId
+	}
 	var subnets []*ipam.IPAM
-	if currentVpcId > 0 {
-		subnets, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
+	if vpcID > 0 {
+		subnets, err = clientset.IPAM().GetSubnetsByVPC(vpcID)
 	} else {
 		subnets, err = clientset.IPAM().GetSubnets()
 	}
@@ -1088,6 +1104,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	hostsList := make(map[int][]*ipam.Host)
 
 	sitesT := d.Get("sites").([]interface{})
+	isImport := len(sitesT) == 0
 	var sitesList []map[string]interface{}
 	for _, site := range sitesT {
 		sitesList = append(sitesList, site.(map[string]interface{}))
@@ -1098,23 +1115,40 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 	tPorts := make(map[string]map[string]interface{})
 	tPortsId := make(map[int]map[string]interface{})
-	interfaces := groupID > 0 && len(sitesT) == 0
+	interfaces := isImport
 	gatewayMap := make(map[string]map[string]interface{})
+	siteGatewayMap := make(map[int]map[string]map[string]interface{})
 	ifaceTagsMap := make(map[string]map[string]interface{})
+	siteIfaceTagsMap := make(map[int]map[string]map[string]interface{})
 
 	for _, site := range sitesList {
+		siteIDFromState, _ := site["id"].(int)
 		if gws, ok := site["gateways"]; ok {
 			gateways := gws.(*schema.Set).List()
 			for _, g := range gateways {
 				gw := g.(map[string]interface{})
-				gatewayMap[gw["prefix"].(string)] = gw
+				prefix := gw["prefix"].(string)
+				gatewayMap[prefix] = gw
+				if siteIDFromState > 0 {
+					if siteGatewayMap[siteIDFromState] == nil {
+						siteGatewayMap[siteIDFromState] = make(map[string]map[string]interface{})
+					}
+					siteGatewayMap[siteIDFromState][prefix] = gw
+				}
 			}
 		}
 		if ifTags, ok := site["interfacetag"]; ok {
 			ifaceTags := ifTags.(*schema.Set).List()
 			for _, ifT := range ifaceTags {
 				ifTag := ifT.(map[string]interface{})
-				ifaceTagsMap[ifTag["tag"].(string)] = ifTag
+				tagName := ifTag["tag"].(string)
+				ifaceTagsMap[tagName] = ifTag
+				if siteIDFromState > 0 {
+					if siteIfaceTagsMap[siteIDFromState] == nil {
+						siteIfaceTagsMap[siteIDFromState] = make(map[string]map[string]interface{})
+					}
+					siteIfaceTagsMap[siteIDFromState][tagName] = ifTag
+				}
 			}
 		}
 		if p, ok := site["interface"]; ok {
@@ -1145,13 +1179,35 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		}
 	}
 
+	vnetSiteIDs := make(map[int]bool, len(vnetresp.Sites))
+	for _, s := range vnetresp.Sites {
+		vnetSiteIDs[s.ID] = true
+	}
+
 	var sites []map[string]interface{}
-	for _, site := range vnetresp.Sites {
+	for siteIdx, site := range vnetresp.Sites {
 		s := make(map[string]interface{})
 		portList := make([]interface{}, 0)
 		for _, port := range vnetresp.Ports {
 			if port.Site.ID == site.ID {
 				m := make(map[string]interface{})
+				if isImport {
+					m["id"] = port.ID
+					if vnetresp.Vlan > 0 && port.Vlan == strconv.Itoa(vnetresp.Vlan) {
+						m["vlanid"] = "1"
+						if !port.Untagged {
+							m["untagged"] = "no"
+						}
+					} else {
+						m["vlanid"] = port.Vlan
+						if port.Vlan != "1" && port.Untagged {
+							m["untagged"] = "yes"
+						}
+					}
+					m["lacp"] = "off"
+					portList = append(portList, m)
+					continue
+				}
 				name := fmt.Sprintf("%s@%s", port.Port, port.SwitchName)
 				if vlanFromTf, ok := tportVlanIDMap[name]; ok {
 					m["name"] = name
@@ -1163,12 +1219,6 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 					m["id"] = port.ID
 					if vlanFromTfId == "1" && vnetresp.Vlan != 0 && d.Get("vlanid").(string) != "" {
 						port.Vlan = "1"
-					}
-				}
-				if groupID > 0 && len(sitesT) == 0 {
-					m["id"] = port.ID
-					if port.Vlan != "1" && port.Untagged {
-						m["untagged"] = "yes"
 					}
 				}
 				m["vlanid"] = port.Vlan
@@ -1213,34 +1263,113 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 			}
 			var hosts []*ipam.Host
 			var ok bool
-			subnet := subnet.GetByPrefix(subnets, ipNet.String())
-			if hosts, ok = hostsList[subnet.ID]; !ok {
+			sn := subnet.GetByPrefix(subnets, ipNet.String())
+			if sn == nil {
+				continue
+			}
+			if hosts, ok = hostsList[sn.ID]; !ok {
 				var err error
-				hosts, err = clientset.IPAM().GetHosts(subnet.ID)
+				hosts, err = clientset.IPAM().GetHosts(sn.ID)
 				if err != nil {
 					return err
 				}
-				hostsList[subnet.ID] = hosts
+				hostsList[sn.ID] = hosts
 			}
 
 			for _, host := range hosts {
-				if ip.String() == host.Address {
-					if len(subnet.Sites) > 0 {
-						siteID = subnet.Sites[0].ID
+				hostIP := net.ParseIP(host.Address)
+				if ip.String() == host.Address || (hostIP != nil && ip.Equal(hostIP)) {
+					// On refresh, prefer the site where this gateway is explicitly configured
+					// so multi-site subnets do not duplicate gateways across all sites.
+					if !isImport {
+						if _, configuredHere := siteGatewayMap[site.ID][gateway.Prefix]; configuredHere {
+							for _, s := range sn.Sites {
+								if s.ID == site.ID {
+									siteID = s.ID
+									break
+								}
+							}
+						}
 					}
+					if siteID == 0 {
+						// Assign each gateway deterministically to one site (the first subnet site
+						// belonging to this V-Net, or sn.Sites[0] as fallback).
+						for _, s := range sn.Sites {
+							if vnetSiteIDs[s.ID] {
+								siteID = s.ID
+								break
+							}
+						}
+						if siteID == 0 && len(sn.Sites) > 0 {
+							siteID = sn.Sites[0].ID
+						}
+					}
+					break
 				}
 			}
 			if siteID == site.ID {
-				if m, ok := gatewayMap[gateway.Prefix]; ok {
+				var configuredGW map[string]interface{}
+				var configuredOK bool
+				if !isImport {
+					if gwsForSite := siteGatewayMap[site.ID]; gwsForSite != nil {
+						configuredGW, configuredOK = gwsForSite[gateway.Prefix]
+					}
+					if !configuredOK {
+						// Only suppress fallback when another active V-Net site that also
+						// belongs to this subnet owns this prefix (and will emit it).
+						snSiteSet := make(map[int]bool, len(sn.Sites))
+						for _, s := range sn.Sites {
+							snSiteSet[s.ID] = true
+						}
+						ownedElsewhere := false
+						for otherSiteID, otherGWs := range siteGatewayMap {
+							if otherSiteID != site.ID && vnetSiteIDs[otherSiteID] && snSiteSet[otherSiteID] {
+								if _, ok := otherGWs[gateway.Prefix]; ok {
+									ownedElsewhere = true
+									break
+								}
+							}
+						}
+						if !ownedElsewhere {
+							configuredGW, configuredOK = gatewayMap[gateway.Prefix]
+						}
+					}
+				}
+				if configuredOK {
+					m := make(map[string]interface{}, len(configuredGW))
+					for k, v := range configuredGW {
+						m[k] = v
+					}
 					m["prefix"] = gateway.Prefix
 					m["vlanid"] = gateway.Vlan
 					m["dhcp"] = "disabled"
 					if gateway.DHCPEnabled {
 						m["dhcp"] = "enabled"
-						if m["dhcpstartip"].(string) != "" {
+						if gateway.DHCP != nil && m["dhcpstartip"].(string) != "" {
 							m["dhcpoptionsetid"] = gateway.DHCP.OptionSet.ID
 							m["dhcpstartip"] = gateway.DHCP.Start
 							m["dhcpendip"] = gateway.DHCP.End
+						}
+					}
+					gatewayList = append(gatewayList, m)
+				} else if isImport {
+					m := map[string]interface{}{
+						"prefix": gateway.Prefix,
+						"vlanid": gateway.Vlan,
+						"dhcp":   "disabled",
+					}
+					if gateway.DHCPEnabled {
+						m["dhcp"] = "enabled"
+						if gateway.DHCP != nil {
+							if gateway.DHCP.OptionSet.ID > 0 {
+								m["dhcpoptionsetid"] = gateway.DHCP.OptionSet.ID
+							}
+							if gateway.DHCP.Start != "" {
+								m["dhcpstartip"] = gateway.DHCP.Start
+							}
+							if gateway.DHCP.End != "" {
+								m["dhcpendip"] = gateway.DHCP.End
+							}
 						}
 					}
 					gatewayList = append(gatewayList, m)
@@ -1250,10 +1379,38 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 		interfacePortsList := make([]interface{}, 0)
 		for _, portTag := range vnetresp.PortTags {
-			if m, ok := ifaceTagsMap[portTag.Name]; ok {
-				m["tag"] = portTag.Name
-				m["accessmode"] = portTag.AccessMode
-				interfacePortsList = append(interfacePortsList, m)
+			if !isImport && siteIfaceTagsMap[site.ID] != nil {
+				if _, ok := siteIfaceTagsMap[site.ID][portTag.Name]; ok {
+					interfacePortsList = append(interfacePortsList, map[string]interface{}{
+						"tag":        portTag.Name,
+						"accessmode": portTag.AccessMode,
+					})
+					continue
+				}
+			}
+			if isImport && siteIdx == 0 {
+				interfacePortsList = append(interfacePortsList, map[string]interface{}{
+					"tag":        portTag.Name,
+					"accessmode": portTag.AccessMode,
+				})
+			} else if !isImport && siteIdx == 0 {
+				if _, ok := ifaceTagsMap[portTag.Name]; ok {
+					ownedOnActiveSite := false
+					for activeSiteID := range vnetSiteIDs {
+						if siteIfaceTagsMap[activeSiteID] != nil {
+							if _, exists := siteIfaceTagsMap[activeSiteID][portTag.Name]; exists {
+								ownedOnActiveSite = true
+								break
+							}
+						}
+					}
+					if !ownedOnActiveSite {
+						interfacePortsList = append(interfacePortsList, map[string]interface{}{
+							"tag":        portTag.Name,
+							"accessmode": portTag.AccessMode,
+						})
+					}
+				}
 			}
 		}
 
@@ -1291,7 +1448,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
-	if currentVpcId > 0 {
+	if groupID == 0 && currentVpcId > 0 && vnetresp.Vpc.ID > 0 {
 		err = d.Set("vpcid", vnetresp.Vpc.ID)
 		if err != nil {
 			return err
@@ -1630,11 +1787,33 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
 	clientset := m.(*api.Clientset)
 
-	vnets, _ := clientset.VNet().Get()
+	vnets, err := clientset.VNet().Get()
+	if err != nil {
+		return []*schema.ResourceData{d}, err
+	}
 	name := d.Id()
 	for _, vnet := range vnets {
 		if vnet.Name == name {
 			d.SetId(strconv.Itoa(vnet.ID))
+			detail, err := clientset.VNet().GetByID(vnet.ID)
+			if err != nil {
+				return []*schema.ResourceData{d}, err
+			}
+			groupID := 0
+			if detail != nil && detail.DynamicVPCGroup != nil {
+				groupID = detail.DynamicVPCGroup.ID
+			} else if vnet.DynamicVPCGroup != nil {
+				groupID = vnet.DynamicVPCGroup.ID
+			}
+			vpcID := vnet.Vpc.ID
+			if detail != nil && detail.Vpc.ID > 0 {
+				vpcID = detail.Vpc.ID
+			}
+			if groupID == 0 && vpcID > 0 {
+				if err := d.Set("vpcid", vpcID); err != nil {
+					return []*schema.ResourceData{d}, err
+				}
+			}
 			return []*schema.ResourceData{d}, nil
 		}
 	}
