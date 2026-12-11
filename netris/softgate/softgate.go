@@ -148,7 +148,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			}
 			var ids []int
 			for _, item := range items {
-				if item.Name == softgateAdd.Name {
+				if item.Name == softgateAdd.Name && item.Type == "softgate" {
 					ids = append(ids, item.ID)
 				}
 			}

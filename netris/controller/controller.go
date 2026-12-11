@@ -103,7 +103,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			}
 			var ids []int
 			for _, item := range items {
-				if item.Name == controllerAdd.Name {
+				if item.Name == controllerAdd.Name && item.Type == "controller" {
 					ids = append(ids, item.ID)
 				}
 			}

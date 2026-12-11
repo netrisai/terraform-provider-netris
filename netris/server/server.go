@@ -161,7 +161,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			}
 			var ids []int
 			for _, item := range items {
-				if item.Name == serverAdd.Name {
+				if item.Name == serverAdd.Name && item.Type == "server" {
 					ids = append(ids, item.ID)
 				}
 			}

@@ -483,6 +483,25 @@ func TestExecute2xxIsSuccessFalseNotAdoptedOrReconciled(t *testing.T) {
 			wantSubstr: `"isSuccess":false`,
 		},
 		{
+			name:       "200 isSuccess false with ParseNamedID preserves controller body",
+			body:       `{"isSuccess":false,"message":"Route already exists"}`,
+			beforeIDs:  []int{42},
+			parseID:    ParseNamedID("staticRouteID"),
+			wantSubstr: `Route already exists`,
+		},
+		{
+			name:       "200 isSuccess false with ParseObjectID wrong data type preserves controller body",
+			body:       `{"isSuccess":false,"data":[],"message":"invalid payload"}`,
+			parseID:    ParseObjectID,
+			wantSubstr: `invalid payload`,
+		},
+		{
+			name:       "200 isSuccess false with ParseIntID wrong data type preserves controller body",
+			body:       `{"isSuccess":false,"data":{},"message":"bad int request"}`,
+			parseID:    ParseIntID,
+			wantSubstr: `bad int request`,
+		},
+		{
 			name:      "200 isSuccess false preserves custom parser error and appends existing id",
 			body:      `{"isSuccess":false,"message":"already exists"}`,
 			beforeIDs: []int{77},
@@ -614,15 +633,13 @@ func TestExecuteMultipleNewCandidatesRefusesToAdopt(t *testing.T) {
 }
 
 func TestExecuteParallelClaimedIDsPreventsDoubleAdoption(t *testing.T) {
-	t.Run("concurrent 504 reconciliations never double-adopt same ID", func(t *testing.T) {
+	t.Run("concurrent overlapping 504 reconciliations refuse to adopt without deadlock", func(t *testing.T) {
 		fastPoll(t)
 		const workers = 16
-		var startBaseline sync.WaitGroup
-		startBaseline.Add(workers)
-		releaseSend := make(chan struct{})
+		var inSend sync.WaitGroup
+		inSend.Add(workers)
 
 		var adoptedCount int32
-		var adoptedID int32
 		var errCount int32
 		var wg sync.WaitGroup
 
@@ -631,18 +648,17 @@ func TestExecuteParallelClaimedIDsPreventsDoubleAdoption(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				var calls int32
-				id, err := Execute(Spec{
+				_, err := Execute(Spec{
 					ResourceType: "netris_acl",
 					FindMatches: func() ([]int, error) {
-						n := atomic.AddInt32(&calls, 1)
-						if n == 1 {
-							startBaseline.Done()
-							<-releaseSend
+						if atomic.AddInt32(&calls, 1) == 1 {
 							return nil, nil
 						}
 						return []int{500}, nil
 					},
 					Send: func() (http.HTTPReply, error) {
+						inSend.Done()
+						inSend.Wait()
 						return http.HTTPReply{StatusCode: 504, Data: []byte(`timeout`)}, nil
 					},
 				})
@@ -650,23 +666,197 @@ func TestExecuteParallelClaimedIDsPreventsDoubleAdoption(t *testing.T) {
 					atomic.AddInt32(&errCount, 1)
 				} else {
 					atomic.AddInt32(&adoptedCount, 1)
-					atomic.StoreInt32(&adoptedID, int32(id))
 				}
 			}()
 		}
 
-		startBaseline.Wait()
-		close(releaseSend)
 		wg.Wait()
 
-		if adoptedCount != 1 {
-			t.Fatalf("expected exactly 1 worker to adopt ID 500, got %d", adoptedCount)
+		if adoptedCount != 0 {
+			t.Fatalf("expected 0 workers to adopt during overlapping 504s, got %d", adoptedCount)
 		}
-		if adoptedID != 500 {
-			t.Fatalf("expected adopted ID 500, got %d", adoptedID)
+		if errCount != workers {
+			t.Fatalf("expected %d workers to fail, got %d", workers, errCount)
 		}
-		if errCount != workers-1 {
-			t.Fatalf("expected %d workers to fail, got %d", workers-1, errCount)
+	})
+
+	t.Run("overlapping 500 and 502 siblings return their own errors with no adoption", func(t *testing.T) {
+		fastPoll(t)
+		var bothInSend sync.WaitGroup
+		bothInSend.Add(2)
+		g1ExitedSend := make(chan struct{})
+
+		var (
+			mu        sync.Mutex
+			committed []int
+			g1ID      int
+			g2ID      int
+			g1Err     error
+			g2Err     error
+		)
+
+		done := make(chan struct{})
+		go func() {
+			var wg sync.WaitGroup
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+				var calls int32
+				g1ID, g1Err = Execute(Spec{
+					ResourceType: "netris_subnet",
+					FindMatches: func() ([]int, error) {
+						if atomic.AddInt32(&calls, 1) == 1 {
+							return nil, nil
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						return append([]int(nil), committed...), nil
+					},
+					Send: func() (http.HTTPReply, error) {
+						bothInSend.Done()
+						bothInSend.Wait()
+						close(g1ExitedSend)
+						return http.HTTPReply{StatusCode: 500, Data: []byte(`internal db failure`)}, nil
+					},
+				})
+			}()
+
+			go func() {
+				defer wg.Done()
+				var calls int32
+				g2ID, g2Err = Execute(Spec{
+					ResourceType: "netris_subnet",
+					FindMatches: func() ([]int, error) {
+						if atomic.AddInt32(&calls, 1) == 1 {
+							return nil, nil
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						return append([]int(nil), committed...), nil
+					},
+					Send: func() (http.HTTPReply, error) {
+						bothInSend.Done()
+						bothInSend.Wait()
+						<-g1ExitedSend
+						time.Sleep(15 * time.Millisecond)
+						mu.Lock()
+						committed = append(committed, 777)
+						mu.Unlock()
+						return http.HTTPReply{StatusCode: 502, Data: []byte(`bad gateway`)}, nil
+					},
+				})
+			}()
+
+			wg.Wait()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("overlapping ambiguous creates deadlocked")
+		}
+
+		if g1ID != 0 || g1Err == nil || !strings.Contains(g1Err.Error(), "internal db failure") {
+			t.Fatalf("worker 1 expected (0, internal db failure), got (%d, %v)", g1ID, g1Err)
+		}
+		if g2ID != 0 || g2Err == nil || !strings.Contains(g2Err.Error(), "bad gateway") {
+			t.Fatalf("worker 2 expected (0, bad gateway), got (%d, %v)", g2ID, g2Err)
+		}
+
+		// A subsequent non-overlapping ambiguous create still reconciles normally.
+		calls := 0
+		id, err := Execute(Spec{
+			ResourceType: "netris_subnet",
+			FindMatches: func() ([]int, error) {
+				calls++
+				if calls == 1 {
+					return []int{777}, nil
+				}
+				return []int{777, 778}, nil
+			},
+			Send: func() (http.HTTPReply, error) {
+				return http.HTTPReply{StatusCode: 502, Data: []byte(`bad gateway`)}, nil
+			},
+		})
+		if err != nil || id != 778 {
+			t.Fatalf("expected follow-up single ambiguous create to adopt 778, got (%d, %v)", id, err)
+		}
+	})
+
+	t.Run("poll waits for in-flight sibling Send before fetching afterIDs", func(t *testing.T) {
+		ResetClaimedForTest()
+		restore := SetPollConfigForTest([]time.Duration{0}, func(time.Duration) {})
+		t.Cleanup(func() {
+			restore()
+			ResetClaimedForTest()
+		})
+
+		g1InSend := make(chan struct{})
+		var (
+			mu        sync.Mutex
+			g1Left    bool
+			committed []int
+			pollSaw   bool
+			g1ID      int
+			g2ID      int
+			g1Err     error
+			g2Err     error
+		)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+			g1ID, g1Err = Execute(Spec{
+				ResourceType: "netris_link",
+				FindMatches:  func() ([]int, error) { return nil, nil },
+				Send: func() (http.HTTPReply, error) {
+					close(g1InSend)
+					time.Sleep(30 * time.Millisecond)
+					mu.Lock()
+					committed = []int{801, 802}
+					g1Left = true
+					mu.Unlock()
+					return http.HTTPReply{StatusCode: 200, Data: []byte(`{"isSuccess":true,"data":{"id":801}}`)}, nil
+				},
+			})
+		}()
+
+		go func() {
+			defer wg.Done()
+			calls := 0
+			g2ID, g2Err = Execute(Spec{
+				ResourceType: "netris_link",
+				FindMatches: func() ([]int, error) {
+					calls++
+					if calls == 1 {
+						return nil, nil
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					pollSaw = g1Left
+					return append([]int(nil), committed...), nil
+				},
+				Send: func() (http.HTTPReply, error) {
+					<-g1InSend
+					return http.HTTPReply{StatusCode: 504, Data: []byte(`timeout`)}, nil
+				},
+			})
+		}()
+
+		wg.Wait()
+
+		if g1Err != nil || g1ID != 801 {
+			t.Fatalf("worker 1 expected (801, nil), got (%d, %v)", g1ID, g1Err)
+		}
+		if !pollSaw {
+			t.Fatal("expected worker 2 to wait for worker 1 Send completion before calling FindMatches")
+		}
+		if g2Err != nil || g2ID != 802 {
+			t.Fatalf("worker 2 expected (802, nil) on single fresh poll, got (%d, %v)", g2ID, g2Err)
 		}
 	})
 

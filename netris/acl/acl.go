@@ -237,7 +237,10 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			}
 			var ids []int
 			for _, a := range acls {
-				if a.Name != name || a.Action != action || a.Protocol != proto {
+				if a.Name != name || a.Action != action || a.Protocol != proto || a.Reverse != reverse {
+					continue
+				}
+				if proto == "tcp" && a.Established != established {
 					continue
 				}
 				if !create.SameNATAddress(fmt.Sprintf("%s/%d", a.SrcPrefix, a.SrcLength), srcprefix) ||
@@ -245,8 +248,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 					continue
 				}
 				switch proto {
-				case "all", "ip":
-					// Controller zeroes L4 port fields for non-port protocols.
+				case "all":
+					// Controller zeroes L4 port fields for protocol "all".
 				case "icmp", "icmpv6":
 					if a.SrcPortFrom != icmptype {
 						continue

@@ -43,11 +43,20 @@ type Spec struct {
 	FindMatches  func() ([]int, error)
 }
 
+type idDecodeError struct {
+	err error
+}
+
+func (e idDecodeError) Error() string { return e.err.Error() }
+func (e idDecodeError) Unwrap() error { return e.err }
+
 var (
-	claimedMu    sync.Mutex
-	claimedIDs   = map[string]map[int]struct{}{}
-	inFlight     = map[string]int{}
-	inFlightCond = sync.NewCond(&claimedMu)
+	claimedMu      sync.Mutex
+	claimedIDs     = map[string]map[int]struct{}{}
+	inFlight       = map[string]int{}
+	ambiguousCount = map[string]int{}
+	ambiguousSeq   = map[string]uint64{}
+	inFlightCond   = sync.NewCond(&claimedMu)
 
 	configMu   sync.RWMutex
 	pollDelays = []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second}
@@ -110,6 +119,10 @@ func Execute(spec Spec) (int, error) {
 		inFlightDone = true
 		exitInFlight(spec.ResourceType, claim)
 	}
+	leaveInFlightAmbiguous := func() (uint64, bool) {
+		inFlightDone = true
+		return exitInFlightAmbiguous(spec.ResourceType)
+	}
 	defer func() { leaveInFlight(0) }()
 
 	reply, sendErr := spec.Send()
@@ -120,7 +133,6 @@ func Execute(spec Spec) (int, error) {
 	)
 
 	if sendErr != nil {
-		leaveInFlight(0)
 		log.Println("[DEBUG]", sendErr)
 		origErr = sendErr
 		shouldReconcile = !isPreSendError(sendErr)
@@ -133,8 +145,13 @@ func Execute(spec Spec) (int, error) {
 			if unmarshalErr := json.Unmarshal(reply.Data, &envelope); unmarshalErr == nil && envelope.IsSuccess != nil && !*envelope.IsSuccess {
 				leaveInFlight(0)
 				rejectErr := statusError(reply)
-				if _, parseErr := parseID(reply); parseErr != nil {
-					rejectErr = parseErr
+				if spec.ParseID != nil {
+					if _, parseErr := parseID(reply); parseErr != nil {
+						var decodeErr idDecodeError
+						if !errors.As(parseErr, &decodeErr) {
+							rejectErr = parseErr
+						}
+					}
 				}
 				if hasBaseline && len(beforeIDs) > 0 {
 					return 0, withExistingIDs(rejectErr, spec.ResourceType, beforeIDs)
@@ -148,7 +165,6 @@ func Execute(spec Spec) (int, error) {
 				leaveInFlight(id)
 				return id, nil
 			}
-			leaveInFlight(0)
 			if parseErr != nil {
 				log.Println("[DEBUG]", parseErr)
 				origErr = parseErr
@@ -157,11 +173,11 @@ func Execute(spec Spec) (int, error) {
 			}
 			shouldReconcile = true
 		} else {
-			leaveInFlight(0)
 			origErr = statusError(reply)
 			if reply.StatusCode >= 500 {
 				shouldReconcile = true
 			} else {
+				leaveInFlight(0)
 				// Never reconcile on HTTP 4xx (or other non-5xx rejections).
 				// When the baseline already found matching existing object(s),
 				// surface their ID(s) so operators can import them directly.
@@ -176,7 +192,22 @@ func Execute(spec Spec) (int, error) {
 	}
 
 	// Layer 3: Strict trigger gating.
-	if !shouldReconcile || !hasBaseline {
+	if !shouldReconcile {
+		leaveInFlight(0)
+		return 0, origErr
+	}
+
+	// Record the ambiguous window atomically before clearing inFlight so
+	// concurrent ambiguous creates of the same resource type cannot deadlock
+	// or steal/swap each other's IDs.
+	startSeq, overlapped := leaveInFlightAmbiguous()
+	defer exitAmbiguous(spec.ResourceType)
+
+	if !hasBaseline {
+		return 0, origErr
+	}
+	if overlapped {
+		log.Printf("[WARN] %s create: concurrent ambiguous create in progress; skipping reconciliation", resourceLabel(spec.ResourceType))
 		return 0, origErr
 	}
 
@@ -185,13 +216,22 @@ func Execute(spec Spec) (int, error) {
 	for attempt, delay := range delays {
 		sleep(delay)
 
+		if !waitForInFlight(spec.ResourceType, startSeq) {
+			log.Printf("[WARN] %s create: concurrent ambiguous create detected; skipping reconciliation", resourceLabel(spec.ResourceType))
+			return 0, origErr
+		}
+
 		afterIDs, findErr := spec.FindMatches()
 		if findErr != nil {
 			log.Printf("[WARN] %s create: reconciliation lookup attempt %d/%d failed: %v", resourceLabel(spec.ResourceType), attempt+1, len(delays), findErr)
 			continue
 		}
 
-		adopted, candidates := tryAdopt(spec.ResourceType, beforeSet, afterIDs)
+		adopted, candidates, overlapped := tryAdopt(spec.ResourceType, beforeSet, afterIDs, startSeq)
+		if overlapped {
+			log.Printf("[WARN] %s create: concurrent ambiguous create detected; skipping reconciliation", resourceLabel(spec.ResourceType))
+			return 0, origErr
+		}
 		if adopted > 0 {
 			log.Printf("[WARN] %s create: API response failed (%v), reconciled newly created ID %d on attempt %d/%d", resourceLabel(spec.ResourceType), origErr, adopted, attempt+1, len(delays))
 			return adopted, nil
@@ -208,16 +248,16 @@ func Execute(spec Spec) (int, error) {
 func ParseObjectID(reply http.HTTPReply) (int, error) {
 	data, err := reply.Parse()
 	if err != nil {
-		return 0, err
+		return 0, idDecodeError{err: err}
 	}
 	if data == nil {
-		return 0, fmt.Errorf("empty API response")
+		return 0, idDecodeError{err: fmt.Errorf("empty API response")}
 	}
 	idStruct := struct {
 		ID int `json:"id"`
 	}{}
 	if err := http.Decode(data.Data, &idStruct); err != nil {
-		return 0, err
+		return 0, idDecodeError{err: err}
 	}
 	return idStruct.ID, nil
 }
@@ -226,14 +266,14 @@ func ParseObjectID(reply http.HTTPReply) (int, error) {
 func ParseIntID(reply http.HTTPReply) (int, error) {
 	data, err := reply.Parse()
 	if err != nil {
-		return 0, err
+		return 0, idDecodeError{err: err}
 	}
 	if data == nil {
-		return 0, fmt.Errorf("empty API response")
+		return 0, idDecodeError{err: fmt.Errorf("empty API response")}
 	}
 	var id int
 	if err := http.Decode(data.Data, &id); err != nil {
-		return 0, err
+		return 0, idDecodeError{err: err}
 	}
 	return id, nil
 }
@@ -243,22 +283,22 @@ func ParseNamedID(field string) func(reply http.HTTPReply) (int, error) {
 	return func(reply http.HTTPReply) (int, error) {
 		data, err := reply.Parse()
 		if err != nil {
-			return 0, err
+			return 0, idDecodeError{err: err}
 		}
 		if data == nil {
-			return 0, fmt.Errorf("empty API response")
+			return 0, idDecodeError{err: fmt.Errorf("empty API response")}
 		}
 		var m map[string]interface{}
 		if err := http.Decode(data.Data, &m); err != nil {
-			return 0, err
+			return 0, idDecodeError{err: err}
 		}
 		raw, ok := m[field]
 		if !ok {
-			return 0, fmt.Errorf("response missing field %q", field)
+			return 0, idDecodeError{err: fmt.Errorf("response missing field %q", field)}
 		}
 		var id int
 		if err := http.Decode(raw, &id); err != nil {
-			return 0, err
+			return 0, idDecodeError{err: err}
 		}
 		return id, nil
 	}
@@ -376,6 +416,8 @@ func SetPollConfigForTest(delays []time.Duration, sleep func(time.Duration)) fun
 func ResetClaimedForTest() {
 	claimedMu.Lock()
 	claimedIDs = map[string]map[int]struct{}{}
+	ambiguousCount = map[string]int{}
+	ambiguousSeq = map[string]uint64{}
 	claimedMu.Unlock()
 }
 
@@ -408,12 +450,57 @@ func exitInFlight(resourceType string, claim int) {
 	claimedMu.Unlock()
 }
 
-func tryAdopt(resourceType string, beforeSet map[int]struct{}, afterIDs []int) (int, []int) {
+func exitInFlightAmbiguous(resourceType string) (uint64, bool) {
+	claimedMu.Lock()
+	ambiguousCount[resourceType]++
+	ambiguousSeq[resourceType]++
+	seq := ambiguousSeq[resourceType]
+	overlapped := ambiguousCount[resourceType] > 1
+	if inFlight[resourceType] > 0 {
+		inFlight[resourceType]--
+	}
+	inFlightCond.Broadcast()
+	claimedMu.Unlock()
+	return seq, overlapped
+}
+
+func exitAmbiguous(resourceType string) {
+	claimedMu.Lock()
+	if ambiguousCount[resourceType] > 0 {
+		ambiguousCount[resourceType]--
+	}
+	claimedMu.Unlock()
+}
+
+func hasAmbiguousOverlapLocked(resourceType string, startSeq uint64) bool {
+	return ambiguousCount[resourceType] > 1 || ambiguousSeq[resourceType] != startSeq
+}
+
+func waitForInFlight(resourceType string, startSeq uint64) bool {
 	claimedMu.Lock()
 	defer claimedMu.Unlock()
 
 	for inFlight[resourceType] > 0 {
+		if hasAmbiguousOverlapLocked(resourceType, startSeq) {
+			return false
+		}
 		inFlightCond.Wait()
+	}
+	return !hasAmbiguousOverlapLocked(resourceType, startSeq)
+}
+
+func tryAdopt(resourceType string, beforeSet map[int]struct{}, afterIDs []int, startSeq uint64) (int, []int, bool) {
+	claimedMu.Lock()
+	defer claimedMu.Unlock()
+
+	for inFlight[resourceType] > 0 {
+		if hasAmbiguousOverlapLocked(resourceType, startSeq) {
+			return 0, nil, true
+		}
+		inFlightCond.Wait()
+	}
+	if hasAmbiguousOverlapLocked(resourceType, startSeq) {
+		return 0, nil, true
 	}
 
 	claimed := claimedIDs[resourceType]
@@ -444,10 +531,10 @@ func tryAdopt(resourceType string, beforeSet map[int]struct{}, afterIDs []int) (
 			claimedIDs[resourceType] = claimed
 		}
 		claimed[adopted] = struct{}{}
-		return adopted, newIDs
+		return adopted, newIDs, false
 	}
 
-	return 0, newIDs
+	return 0, newIDs, false
 }
 
 func statusError(reply http.HTTPReply) error {

@@ -141,12 +141,26 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		ParseID: create.ParseObjectID,
 		FindMatches: func() ([]int, error) {
 			var (
-				ipams []*ipam.IPAM
-				err   error
+				ipams       []*ipam.IPAM
+				err         error
+				targetVPCID = vpcid
 			)
 			if vpcid > 0 {
 				ipams, err = clientset.IPAM().GetSubnetsByVPC(vpcid)
 			} else {
+				vpcs, vpcErr := clientset.VPC().Get()
+				if vpcErr != nil {
+					return nil, vpcErr
+				}
+				for _, v := range vpcs {
+					if v.IsDefault && v.ID > 0 {
+						targetVPCID = v.ID
+						break
+					}
+				}
+				if targetVPCID == 0 {
+					return nil, fmt.Errorf("default VPC not found")
+				}
 				ipams, err = clientset.IPAM().GetSubnets()
 			}
 			if err != nil {
@@ -156,7 +170,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			var walk func([]*ipam.IPAM)
 			walk = func(list []*ipam.IPAM) {
 				for _, s := range list {
-					if s.Type == "subnet" && s.Name == name && s.Purpose == purpose && create.SameCIDR(s.Prefix, prefix) {
+					if s.Type == "subnet" && s.Name == name && s.Purpose == purpose && create.SameCIDR(s.Prefix, prefix) &&
+						(vpcid > 0 || s.Vpc.ID == targetVPCID) {
 						ids = append(ids, s.ID)
 					}
 					if len(s.Children) > 0 {

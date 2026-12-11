@@ -225,6 +225,26 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		group.Servers = serverWrites
 	}
 	clientset := m.(*api.Clientset)
+	var findMatches func() ([]int, error)
+	if group.Name != "" {
+		findMatches = func() ([]int, error) {
+			items, err := clientset.DynamicVPCGroup().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, item := range items {
+				if item.Name == group.Name &&
+					item.ResourceGroup.ID == group.ResourceGroup.ID &&
+					item.RadiusServer == group.RadiusServer &&
+					item.MemberCount == len(group.Members) &&
+					item.ServerCount == len(group.Servers) {
+					ids = append(ids, item.ID)
+				}
+			}
+			return ids, nil
+		}
+	}
 	id, err := create.Execute(create.Spec{
 		ResourceType: "netris_dynamic_vpc_group",
 		Send: func() (http.HTTPReply, error) {
@@ -239,23 +259,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 			}
 			return create.ParseObjectID(reply)
 		},
-		FindMatches: func() ([]int, error) {
-			items, err := clientset.DynamicVPCGroup().Get()
-			if err != nil {
-				return nil, err
-			}
-			var ids []int
-			for _, item := range items {
-				if group.Name != "" {
-					if item.Name == group.Name {
-						ids = append(ids, item.ID)
-					}
-				} else if item.ResourceGroup.ID == group.ResourceGroup.ID && item.RadiusServer == group.RadiusServer {
-					ids = append(ids, item.ID)
-				}
-			}
-			return ids, nil
-		},
+		FindMatches: findMatches,
 	})
 	if err != nil {
 		return err
