@@ -16,17 +16,23 @@ limitations under the License.
 
 package inventoryprofile
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateTimeZone(t *testing.T) {
 	valid := []struct {
 		name string
 		val  interface{}
 	}{
+		{"Australia/Sydney", "Australia/Sydney"},
 		{"Australia/Melbourne", "Australia/Melbourne"},
 		{"Australia/Victoria", "Australia/Victoria"},
+		{"US/Eastern", "US/Eastern"},
 		{"UTC", "UTC"},
 		{"Etc/UTC", "Etc/UTC"},
+		{"Etc/GMT+5", "Etc/GMT+5"},
 		{"Europe/Kyiv", "Europe/Kyiv"},
 		{"Asia/Ho_Chi_Minh", "Asia/Ho_Chi_Minh"},
 		{"America/Los_Angeles", "America/Los_Angeles"},
@@ -53,16 +59,27 @@ func TestValidateTimeZone(t *testing.T) {
 		name string
 		val  interface{}
 	}{
+		{"all uppercase", "AMERICA/NEW_YORK"},
+		{"mixed city case", "America/New_york"},
+		{"uppercase city", "Australia/MELBOURNE"},
+		{"titlecase Utc", "Utc"},
+		{"mixed Etc/Utc", "Etc/Utc"},
+		{"Posixrules", "Posixrules"},
+		{"posixrules", "posixrules"},
 		{"Local", "Local"},
 		{"LOCAL", "LOCAL"},
 		{"Factory", "Factory"},
 		{"FACTORY", "FACTORY"},
+		{"SystemV legacy", "SystemV/EST5"},
 		{"Nowhere/Land", "Nowhere/Land"},
 		{"offset +10:00", "+10:00"},
+		{"unicode minus offset", "\u221205:00"},
 		{"all lowercase", "australia/melbourne"},
 		{"lowercase city segment", "Australia/melbourne"},
 		{"leading dot segment", "./UTC"},
 		{"middle dot segment", "America/./New_York"},
+		{"surrounding whitespace", " Australia/Melbourne "},
+		{"whitespace only", "   "},
 	}
 	for _, tc := range invalid {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
@@ -71,6 +88,19 @@ func TestValidateTimeZone(t *testing.T) {
 				t.Fatalf("validateTimeZone(%#v) returned no errors; want error", tc.val)
 			}
 		})
+	}
+}
+
+func TestEmbeddedTimeZones(t *testing.T) {
+	lines := strings.Split(strings.TrimSuffix(embeddedTimeZones, "\n"), "\n")
+	if len(lines) != 597 || len(validTimeZones) != 597 {
+		t.Fatalf("embedded timezone count = %d (map %d), want 597", len(lines), len(validTimeZones))
+	}
+	for _, tz := range lines {
+		tz = strings.TrimSuffix(tz, "\r")
+		if _, errs := validateTimeZone(tz, "timezone"); len(errs) != 0 {
+			t.Fatalf("embedded timezone %q rejected: %v", tz, errs)
+		}
 	}
 }
 

@@ -17,13 +17,12 @@ limitations under the License.
 package inventoryprofile
 
 import (
+	_ "embed"
 	"fmt"
 	"log"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
-	_ "time/tzdata"
 )
 
 func validateIPPrefix(val interface{}, key string) (warns []string, errs []error) {
@@ -61,6 +60,21 @@ func validateNTP(val interface{}, key string) (warns []string, errs []error) {
 	return warns, errs
 }
 
+//go:embed timezones.txt
+var embeddedTimeZones string
+
+var validTimeZones = func() map[string]struct{} {
+	lines := strings.Split(strings.TrimSpace(embeddedTimeZones), "\n")
+	m := make(map[string]struct{}, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
+		if line != "" {
+			m[line] = struct{}{}
+		}
+	}
+	return m
+}()
+
 func validateTimeZone(val interface{}, key string) (warns []string, errs []error) {
 	if val == nil {
 		return warns, errs
@@ -70,7 +84,6 @@ func validateTimeZone(val interface{}, key string) (warns []string, errs []error
 		errs = append(errs, fmt.Errorf("invalid %s: expected string, got %T", key, val))
 		return warns, errs
 	}
-	v = normalizeTimezoneString(v)
 	if v == "" {
 		return warns, errs
 	}
@@ -81,19 +94,8 @@ func validateTimeZone(val interface{}, key string) (warns []string, errs []error
 }
 
 func isValidTimeZone(v string) bool {
-	if v == "" || strings.EqualFold(v, "local") || strings.EqualFold(v, "factory") {
-		return false
-	}
-	// Require every segment to start with an uppercase ASCII letter so relative
-	// path segments (e.g. "./UTC") and lowercase initials accepted by
-	// case-insensitive filesystems (e.g. macOS APFS) are rejected.
-	for _, seg := range strings.Split(v, "/") {
-		if seg == "" || seg[0] < 'A' || seg[0] > 'Z' {
-			return false
-		}
-	}
-	_, err := time.LoadLocation(v)
-	return err == nil
+	_, ok := validTimeZones[v]
+	return ok
 }
 
 func validatePort(val interface{}, key string) (warns []string, errs []error) {
