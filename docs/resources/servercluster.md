@@ -12,15 +12,21 @@ Creates a Server Cluster from a Server Cluster Template. Only tags and server me
 ## Example Usages
 
 ```hcl
+data "netris_serverclustertemplate" "access" {
+  name = "access-template"
+}
+
 resource "netris_servercluster" "dynamic-access" {
   name              = "dynamic-access"
   adminid           = 1
   siteid            = 1
-  templateid        = 10
+  templateid        = data.netris_serverclustertemplate.access.id
   servers           = [101, 102]
   dynamicvpcgroupid = netris_dynamic_vpc_group.access.id
 }
 ```
+
+You can also reference a template managed in the same configuration using `netris_serverclustertemplate.<name>.id`.
 
 A Dynamic VPC Group applies only to untagged L3VPN template objects; UFM/NVLink objects are ignored. Deleting the cluster preserves its group and member VPCs.
 
@@ -42,7 +48,7 @@ Map each VPC-backed template postfix exactly once. Group mappings cannot also sp
 - **name** (String) Server Cluster name.
 - **adminid** (Number) Admin tenant ID.
 - **siteid** (Number) Site ID.
-- **templateid** (Number) Server Cluster Template ID.
+- **templateid** (Number) Server Cluster Template ID (must be `>= 1`). Use `data.netris_serverclustertemplate.<name>.id` or `netris_serverclustertemplate.<name>.id`.
 - **servers** (Set of Number) Server IDs.
 
 ### Optional
