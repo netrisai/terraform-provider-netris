@@ -172,6 +172,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return nil
 	}
 
+	if sw.ID == 0 || sw.Type != "softgate" {
+		d.SetId("")
+		return nil
+	}
+
 	d.SetId(strconv.Itoa(sw.ID))
 	err = d.Set("name", sw.Name)
 	if err != nil {
@@ -267,7 +272,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	return nil
@@ -283,7 +288,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId("")
@@ -299,7 +304,7 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 		return false, nil
 	}
 
-	if sw.ID == 0 {
+	if sw.ID == 0 || sw.Type != "softgate" {
 		return false, nil
 	}
 

@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/hashicorp/terraform-plugin-sdk v1.17.2
-	github.com/netrisai/netriswebapi v0.0.0-20261107130820-dd993abd6046
+	github.com/netrisai/netriswebapi v0.0.0-20261209143432-8a9f9ef91443
 )
 
 require (

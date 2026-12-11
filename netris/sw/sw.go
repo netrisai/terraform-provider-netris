@@ -180,19 +180,19 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	swAdd := &inventory.HWSwitchAdd{
-		Name:        d.Get("name").(string),
-		Tenant:      inventory.IDName{ID: d.Get("tenantid").(int)},
-		Site:        inventory.IDName{ID: d.Get("siteid").(int)},
-		Description: d.Get("description").(string),
-		Nos:         nos,
-		Asn:         asnAny,
-		Profile:     inventory.IDName{ID: profileID},
-		MainAddress: d.Get("mainip").(string),
-		MgmtAddress: d.Get("mgmtip").(string),
-		MacAddress:  d.Get("macaddress").(string),
-		PortCount:   d.Get("portcount").(int),
-		Links:       []inventory.HWLink{},
-		Breakout:    d.Get("breakout").(string),
+		Name:                  d.Get("name").(string),
+		Tenant:                inventory.IDName{ID: d.Get("tenantid").(int)},
+		Site:                  inventory.IDName{ID: d.Get("siteid").(int)},
+		Description:           d.Get("description").(string),
+		Nos:                   nos,
+		Asn:                   asnAny,
+		Profile:               inventory.IDName{ID: profileID},
+		MainAddress:           d.Get("mainip").(string),
+		MgmtAddress:           d.Get("mgmtip").(string),
+		MacAddress:            d.Get("macaddress").(string),
+		PortCount:             d.Get("portcount").(int),
+		Links:                 []inventory.HWLink{},
+		Breakout:              d.Get("breakout").(string),
 		Tags:                  tags,
 		SwRole:                d.Get("role").(string),
 		EnableEvpnRouteServer: d.Get("enable_evpn_route_server").(bool),
@@ -235,6 +235,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	id, _ := strconv.Atoi(d.Id())
 	sw, err := clientset.Inventory().GetByID(id)
 	if err != nil {
+		return nil
+	}
+
+	if sw.ID == 0 || sw.Type != "switch" {
+		d.SetId("")
 		return nil
 	}
 
@@ -351,19 +356,19 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	swUpdate := &inventory.HWSwitchUpdate{
-		Name:        d.Get("name").(string),
-		Description: d.Get("description").(string),
-		Tenant:      inventory.IDName{ID: d.Get("tenantid").(int)},
-		Site:        inventory.IDName{ID: d.Get("siteid").(int)},
-		Nos:         nos,
-		Asn:         asnAny,
-		Profile:     inventory.IDName{ID: profileID},
-		MainAddress: d.Get("mainip").(string),
-		MgmtAddress: d.Get("mgmtip").(string),
-		MacAddress:  d.Get("macaddress").(string),
-		PortCount:   d.Get("portcount").(int),
-		Type:        "switch",
-		Links:       sw.Links,
+		Name:                  d.Get("name").(string),
+		Description:           d.Get("description").(string),
+		Tenant:                inventory.IDName{ID: d.Get("tenantid").(int)},
+		Site:                  inventory.IDName{ID: d.Get("siteid").(int)},
+		Nos:                   nos,
+		Asn:                   asnAny,
+		Profile:               inventory.IDName{ID: profileID},
+		MainAddress:           d.Get("mainip").(string),
+		MgmtAddress:           d.Get("mgmtip").(string),
+		MacAddress:            d.Get("macaddress").(string),
+		PortCount:             d.Get("portcount").(int),
+		Type:                  "switch",
+		Links:                 sw.Links,
 		Tags:                  tags,
 		SwRole:                d.Get("role").(string),
 		EnableEvpnRouteServer: d.Get("enable_evpn_route_server").(bool),
@@ -384,7 +389,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	return nil
@@ -400,7 +405,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	}
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId("")
@@ -416,7 +421,7 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 		return false, nil
 	}
 
-	if sw.ID == 0 {
+	if sw.ID == 0 || sw.Type != "switch" {
 		return false, nil
 	}
 

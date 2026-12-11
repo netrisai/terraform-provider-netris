@@ -13,7 +13,7 @@ Requirements
 ------------
 
 -	[Terraform](https://www.terraform.io/downloads.html) 0.13.x +
--	[Go](https://golang.org/doc/install) 1.20.x (to build the provider plugin)
+-	[Go](https://golang.org/doc/install) 1.26.x (to build the provider plugin)
 
 Using the provider
 ----------------------
@@ -39,10 +39,11 @@ Compatibility with Netris-Controller
   | `v3.6.23+`       | `v4.18.0+`         |
   | `v3.6.24+`       | `v4.19.0+`         |
   | `v3.6.25+`       | `v4.21.0+`         |
+  | `v3.7.0+`        | `v4.23.0+`         |
 
 Manual Build and Install
 ------------
-If you wish to work on the provider, you'll first need [Go](http://www.golang.org) installed on your machine (version 1.20+ is *required*).
+If you wish to work on the provider, you'll first need [Go](http://www.golang.org) installed on your machine (version 1.26+ is *required*).
 
 To compile the provider, make sure that `OS_ARCH` in the Makefile is correct and run `make install`. This will build the provider and put the provider binary in the `~/.terraform.d/plugins/` directory.
 
