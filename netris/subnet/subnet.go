@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -132,40 +133,61 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(subnetAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.IPAM().AddSubnet(subnetAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_subnet",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.IPAM().AddSubnet(subnetAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			var (
+				ipams       []*ipam.IPAM
+				err         error
+				targetVPCID = vpcid
+			)
+			if vpcid > 0 {
+				ipams, err = clientset.IPAM().GetSubnetsByVPC(vpcid)
+			} else {
+				vpcs, vpcErr := clientset.VPC().Get()
+				if vpcErr != nil {
+					return nil, vpcErr
+				}
+				for _, v := range vpcs {
+					if v.IsDefault && v.ID > 0 {
+						targetVPCID = v.ID
+						break
+					}
+				}
+				if targetVPCID == 0 {
+					return nil, fmt.Errorf("default VPC not found")
+				}
+				ipams, err = clientset.IPAM().GetSubnets()
+			}
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			var walk func([]*ipam.IPAM)
+			walk = func(list []*ipam.IPAM) {
+				for _, s := range list {
+					if s.Type == "subnet" && s.Name == name && s.Purpose == purpose && create.SameCIDR(s.Prefix, prefix) &&
+						(vpcid > 0 || s.Vpc.ID == targetVPCID) {
+						ids = append(ids, s.ID)
+					}
+					if len(s.Children) > 0 {
+						walk(s.Children)
+					}
+				}
+			}
+			walk(ipams)
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf("%s", reply.Data)
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	return nil
 }

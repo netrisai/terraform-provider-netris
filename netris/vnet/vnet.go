@@ -27,6 +27,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
 	"github.com/netrisai/netriswebapi/v2/types/vnet"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 	"github.com/netrisai/terraform-provider-netris/netris/subnet"
 
 	api "github.com/netrisai/netriswebapi/v2"
@@ -984,40 +985,47 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(vnetAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.VNet().Add(vnetAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_vnet",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.VNet().Add(vnetAdd)
+		},
+		ParseID: create.ParseObjectID,
+		FindMatches: func() ([]int, error) {
+			var (
+				vnets []*vnet.VNet
+				err   error
+			)
+			if vpcid > 0 {
+				vnets, err = clientset.VNet().GetByVPC(vpcid)
+			} else {
+				vnets, err = clientset.VNet().Get()
+			}
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, v := range vnets {
+				if v.Name != vnetAdd.Name {
+					continue
+				}
+				if groupID > 0 {
+					if v.DynamicVPCGroup == nil || v.DynamicVPCGroup.ID != groupID {
+						continue
+					}
+				} else if v.DynamicVPCGroup != nil {
+					continue
+				}
+				ids = append(ids, v.ID)
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"id"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf("%s", reply.Data)
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 	if err := d.Set("l3vpn", l3vpn); err != nil {
 		return err
 	}

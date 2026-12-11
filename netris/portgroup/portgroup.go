@@ -24,6 +24,7 @@ import (
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/portgroup"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -82,40 +83,31 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	js, _ := json.Marshal(pAdd)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.PortGroup().Add(pAdd)
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_portgroup",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.PortGroup().Add(pAdd)
+		},
+		ParseID: create.ParseNamedID("portGroupId"),
+		FindMatches: func() ([]int, error) {
+			pgroups, err := clientset.PortGroup().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, g := range pgroups {
+				if g.Name == name {
+					ids = append(ids, g.ID)
+				}
+			}
+			return ids, nil
+		},
+	})
 	if err != nil {
-		log.Println("[DEBUG]", err)
 		return err
 	}
 
-	js, _ = json.Marshal(reply)
-	log.Println("[DEBUG]", string(js))
-
-	log.Println("[DEBUG]", string(reply.Data))
-
-	idStruct := struct {
-		ID int `json:"portGroupId"`
-	}{}
-
-	data, err := reply.Parse()
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	err = http.Decode(data.Data, &idStruct)
-	if err != nil {
-		log.Println("[DEBUG]", err)
-		return err
-	}
-
-	log.Println("[DEBUG] ID:", idStruct.ID)
-
-	if reply.StatusCode != 200 {
-		return fmt.Errorf("%s", reply.Data)
-	}
-
-	d.SetId(strconv.Itoa(idStruct.ID))
+	d.SetId(strconv.Itoa(id))
 
 	return nil
 }

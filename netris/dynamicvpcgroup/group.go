@@ -17,7 +17,6 @@ limitations under the License.
 package dynamicvpcgroup
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/dynamicvpcgroup"
+	"github.com/netrisai/terraform-provider-netris/netris/internal/create"
 )
 
 func Resource() *schema.Resource {
@@ -224,25 +224,47 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	if group.RadiusServer == "third-party" {
 		group.Servers = serverWrites
 	}
-	reply, err := m.(*api.Clientset).DynamicVPCGroup().Add(group)
+	clientset := m.(*api.Clientset)
+	var findMatches func() ([]int, error)
+	if group.Name != "" {
+		findMatches = func() ([]int, error) {
+			items, err := clientset.DynamicVPCGroup().Get()
+			if err != nil {
+				return nil, err
+			}
+			var ids []int
+			for _, item := range items {
+				if item.Name == group.Name &&
+					item.ResourceGroup.ID == group.ResourceGroup.ID &&
+					item.RadiusServer == group.RadiusServer &&
+					item.MemberCount == len(group.Members) &&
+					item.ServerCount == len(group.Servers) {
+					ids = append(ids, item.ID)
+				}
+			}
+			return ids, nil
+		}
+	}
+	id, err := create.Execute(create.Spec{
+		ResourceType: "netris_dynamic_vpc_group",
+		Send: func() (http.HTTPReply, error) {
+			return clientset.DynamicVPCGroup().Add(group)
+		},
+		AcceptStatus: func(code int) bool {
+			return code >= 200 && code < 300
+		},
+		ParseID: func(reply http.HTTPReply) (int, error) {
+			if err := checkReply(reply); err != nil {
+				return 0, err
+			}
+			return create.ParseObjectID(reply)
+		},
+		FindMatches: findMatches,
+	})
 	if err != nil {
 		return err
 	}
-	if err := checkReply(reply); err != nil {
-		return err
-	}
-	var result struct {
-		Data struct {
-			ID int `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(reply.Data, &result); err != nil {
-		return fmt.Errorf("Dynamic VPC Group create returned an invalid response: %s", err)
-	}
-	if result.Data.ID <= 0 {
-		return fmt.Errorf("Dynamic VPC Group create returned an invalid ID")
-	}
-	d.SetId(strconv.Itoa(result.Data.ID))
+	d.SetId(strconv.Itoa(id))
 	return readGroup(d, m, true)
 }
 
