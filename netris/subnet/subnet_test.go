@@ -113,7 +113,7 @@ func TestSubnetImportAndUpgradeVpcID(t *testing.T) {
 		}
 	})
 
-	t.Run("existing system vpc state upgrade plans no changes across refreshes", func(t *testing.T) {
+	t.Run("existing system vpc state leaves vpcid unset on read and plans no changes across refreshes", func(t *testing.T) {
 		cfg := map[string]interface{}{
 			"name":     "sys-sub",
 			"prefix":   "10.0.0.0/24",
@@ -121,15 +121,28 @@ func TestSubnetImportAndUpgradeVpcID(t *testing.T) {
 			"purpose":  "common",
 			"siteids":  []interface{}{1},
 		}
-		d := schema.TestResourceDataRaw(t, res.Schema, cfg)
-		d.SetId("10")
+		d := res.Data(&terraform.InstanceState{
+			ID: "10",
+			Attributes: map[string]string{
+				"id":        "10",
+				"name":      "sys-sub",
+				"prefix":    "10.0.0.0/24",
+				"tenantid":  "1",
+				"purpose":   "common",
+				"siteids.#": "1",
+				"siteids.0": "1",
+			},
+		})
 
 		for i := 1; i <= 2; i++ {
 			if err := resourceRead(d, clientset); err != nil {
 				t.Fatalf("refresh %d: resourceRead: %v", i, err)
 			}
-			if got := d.Get("vpcid").(int); got != 1 {
-				t.Fatalf("refresh %d: vpcid = %d, want 1", i, got)
+			if got := d.Get("vpcid").(int); got != 0 {
+				t.Fatalf("refresh %d: vpcid = %d, want 0 (unset)", i, got)
+			}
+			if got, ok := d.State().Attributes["vpcid"]; ok && got != "" {
+				t.Fatalf("refresh %d: state vpcid = %q, want unset", i, got)
 			}
 			diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
 			if err != nil {
@@ -157,7 +170,7 @@ func TestSubnetImportAndUpgradeVpcID(t *testing.T) {
 			t.Fatalf("expected empty diff with explicit vpcid=0, got %s", diff.GoString())
 		}
 
-		// Changing vpcid to another non-zero VPC must still trigger ForceNew.
+		// Changing vpcid to a non-zero VPC must still trigger ForceNew.
 		cfgOther := map[string]interface{}{
 			"name":     "sys-sub",
 			"prefix":   "10.0.0.0/24",
@@ -171,7 +184,7 @@ func TestSubnetImportAndUpgradeVpcID(t *testing.T) {
 			t.Fatalf("Diff(vpcid=5): %v", err)
 		}
 		if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
-			t.Fatalf("expected ForceNew diff for vpcid 1->5, got %s", diff.GoString())
+			t.Fatalf("expected ForceNew diff for vpcid unset->5, got %s", diff.GoString())
 		}
 	})
 }

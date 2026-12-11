@@ -258,7 +258,7 @@ func Resource() *schema.Resource {
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the V-Net will be created in the VPC marked as a default.",
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
-					return old != "" && old != "0" && new == "0"
+					return d.Id() != "" && new == "0"
 				},
 			},
 			"vxlanid": {
@@ -1448,7 +1448,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
-	if groupID == 0 && vnetresp.Vpc.ID > 0 {
+	if groupID == 0 && currentVpcId > 0 && vnetresp.Vpc.ID > 0 {
 		err = d.Set("vpcid", vnetresp.Vpc.ID)
 		if err != nil {
 			return err
@@ -1787,11 +1787,33 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
 	clientset := m.(*api.Clientset)
 
-	vnets, _ := clientset.VNet().Get()
+	vnets, err := clientset.VNet().Get()
+	if err != nil {
+		return []*schema.ResourceData{d}, err
+	}
 	name := d.Id()
 	for _, vnet := range vnets {
 		if vnet.Name == name {
 			d.SetId(strconv.Itoa(vnet.ID))
+			detail, err := clientset.VNet().GetByID(vnet.ID)
+			if err != nil {
+				return []*schema.ResourceData{d}, err
+			}
+			groupID := 0
+			if detail != nil && detail.DynamicVPCGroup != nil {
+				groupID = detail.DynamicVPCGroup.ID
+			} else if vnet.DynamicVPCGroup != nil {
+				groupID = vnet.DynamicVPCGroup.ID
+			}
+			vpcID := vnet.Vpc.ID
+			if detail != nil && detail.Vpc.ID > 0 {
+				vpcID = detail.Vpc.ID
+			}
+			if groupID == 0 && vpcID > 0 {
+				if err := d.Set("vpcid", vpcID); err != nil {
+					return []*schema.ResourceData{d}, err
+				}
+			}
 			return []*schema.ResourceData{d}, nil
 		}
 	}

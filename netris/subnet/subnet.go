@@ -61,7 +61,7 @@ func Resource() *schema.Resource {
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the subnet will be created in the VPC marked as a default.",
 				DiffSuppressFunc: func(k, old, new string, d *schema.ResourceData) bool {
-					return old != "" && old != "0" && new == "0"
+					return d.Id() != "" && new == "0"
 				},
 			},
 			"purpose": {
@@ -261,7 +261,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if ipam.Vpc.ID > 0 {
+	if currentVpcId > 0 && ipam.Vpc.ID > 0 {
 		err = d.Set("vpcid", ipam.Vpc.ID)
 		if err != nil {
 			return err

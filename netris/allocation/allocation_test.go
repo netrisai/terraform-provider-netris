@@ -95,19 +95,28 @@ func TestAllocationImportAndUpgradeVpcID(t *testing.T) {
 		}
 	})
 
-	t.Run("existing default vpc state upgrade plans no changes", func(t *testing.T) {
+	t.Run("existing default vpc state leaves vpcid unset on read and plans no changes", func(t *testing.T) {
 		cfg := map[string]interface{}{
 			"name":   "default-alloc",
 			"prefix": "10.0.0.0/16",
 		}
-		d := schema.TestResourceDataRaw(t, res.Schema, cfg)
-		d.SetId("10")
+		d := res.Data(&terraform.InstanceState{
+			ID: "10",
+			Attributes: map[string]string{
+				"id":     "10",
+				"name":   "default-alloc",
+				"prefix": "10.0.0.0/16",
+			},
+		})
 
 		if err := resourceRead(d, clientset); err != nil {
 			t.Fatalf("resourceRead: %v", err)
 		}
-		if got := d.Get("vpcid").(int); got != 1 {
-			t.Fatalf("vpcid = %d, want 1", got)
+		if got := d.Get("vpcid").(int); got != 0 {
+			t.Fatalf("vpcid = %d, want 0 (unset)", got)
+		}
+		if got, ok := d.State().Attributes["vpcid"]; ok && got != "" {
+			t.Fatalf("state vpcid = %q, want unset", got)
 		}
 
 		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
@@ -132,7 +141,7 @@ func TestAllocationImportAndUpgradeVpcID(t *testing.T) {
 			t.Fatalf("expected empty diff with explicit vpcid=0, got %s", diff.GoString())
 		}
 
-		// Changing vpcid to another non-zero VPC must still trigger ForceNew.
+		// Changing vpcid to a non-zero VPC must still trigger ForceNew.
 		cfgOther := map[string]interface{}{
 			"name":   "default-alloc",
 			"prefix": "10.0.0.0/16",
@@ -143,7 +152,28 @@ func TestAllocationImportAndUpgradeVpcID(t *testing.T) {
 			t.Fatalf("Diff(vpcid=5): %v", err)
 		}
 		if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
-			t.Fatalf("expected ForceNew diff for vpcid 1->5, got %s", diff.GoString())
+			t.Fatalf("expected ForceNew diff for vpcid unset->5, got %s", diff.GoString())
+		}
+
+		// State that already tracks vpcid = 1 keeps it on read and still suppresses vpcid = 0.
+		dWithVpc := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
+			"name":   "default-alloc",
+			"prefix": "10.0.0.0/16",
+			"vpcid":  1,
+		})
+		dWithVpc.SetId("10")
+		if err := resourceRead(dWithVpc, clientset); err != nil {
+			t.Fatalf("resourceRead(vpcid=1): %v", err)
+		}
+		if got := dWithVpc.Get("vpcid").(int); got != 1 {
+			t.Fatalf("vpcid = %d, want 1", got)
+		}
+		diff, err = res.Diff(dWithVpc.State(), terraform.NewResourceConfigRaw(cfgZero), nil)
+		if err != nil {
+			t.Fatalf("Diff(state vpcid=1, cfg vpcid=0): %v", err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("expected empty diff for state vpcid=1 with cfg vpcid=0, got %s", diff.GoString())
 		}
 	})
 }

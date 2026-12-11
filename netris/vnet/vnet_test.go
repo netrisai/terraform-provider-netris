@@ -330,14 +330,20 @@ func TestVNetExistingStateUpgradeWithoutVpcIDAndNormalRefresh(t *testing.T) {
 	}
 
 	// Simulate existing state created by an older provider where vpcid was unset.
-	d := schema.TestResourceDataRaw(t, res.Schema, cfg)
-	d.SetId("42")
+	raw := schema.TestResourceDataRaw(t, res.Schema, cfg)
+	raw.SetId("42")
+	initState := raw.State()
+	delete(initState.Attributes, "vpcid")
+	d := res.Data(initState)
 
 	if err := resourceRead(d, clientset); err != nil {
 		t.Fatalf("resourceRead: %v", err)
 	}
-	if got := d.Get("vpcid").(int); got != 1 {
-		t.Fatalf("vpcid = %d, want 1", got)
+	if got := d.Get("vpcid").(int); got != 0 {
+		t.Fatalf("vpcid = %d, want 0 (unset)", got)
+	}
+	if got, ok := d.State().Attributes["vpcid"]; ok && got != "" {
+		t.Fatalf("state vpcid = %q, want unset", got)
 	}
 
 	diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
@@ -366,7 +372,7 @@ func TestVNetExistingStateUpgradeWithoutVpcIDAndNormalRefresh(t *testing.T) {
 		t.Fatalf("expected empty diff with explicit vpcid=0, got: %s", diff.GoString())
 	}
 
-	// Changing vpcid to a different non-zero VPC must still trigger ForceNew.
+	// Changing vpcid to a non-zero VPC must still trigger ForceNew.
 	cfgOther := map[string]interface{}{
 		"name":     "my-vnet",
 		"tenantid": 1,
@@ -381,7 +387,7 @@ func TestVNetExistingStateUpgradeWithoutVpcIDAndNormalRefresh(t *testing.T) {
 		t.Fatalf("Diff(vpcid=5): %v", err)
 	}
 	if diff.Empty() || !diff.Attributes["vpcid"].RequiresNew {
-		t.Fatalf("expected ForceNew diff for vpcid 1->5, got: %s", diff.GoString())
+		t.Fatalf("expected ForceNew diff for vpcid unset->5, got: %s", diff.GoString())
 	}
 }
 
@@ -638,8 +644,8 @@ func TestVNetMigrateExistingToDynamicVPCGroup(t *testing.T) {
 	if err := resourceRead(d, clientset); err != nil {
 		t.Fatalf("resourceRead: %v", err)
 	}
-	if got := d.Get("vpcid").(int); got != 1 {
-		t.Fatalf("vpcid = %d, want 1", got)
+	if got := d.Get("vpcid").(int); got != 0 {
+		t.Fatalf("vpcid = %d, want 0 (unset)", got)
 	}
 
 	// User edits config to add dynamicvpcgroupid (without specifying vpcid).
@@ -658,6 +664,32 @@ func TestVNetMigrateExistingToDynamicVPCGroup(t *testing.T) {
 	}
 	if diff.Empty() || !diff.Attributes["dynamicvpcgroupid"].RequiresNew {
 		t.Fatalf("expected ForceNew diff for dynamicvpcgroupid, got: %s", diff.GoString())
+	}
+
+	// Also verify an imported/explicit-vpcid V-Net can still migrate to dynamicvpcgroupid.
+	cfgBeforeWithVpc := map[string]interface{}{
+		"name":     "my-vnet",
+		"tenantid": 1,
+		"state":    "active",
+		"ipfamily": "ipv4",
+		"l3vpn":    true,
+		"vpcid":    1,
+		"sites":    cfgBefore["sites"],
+	}
+	dWithVpc := schema.TestResourceDataRaw(t, res.Schema, cfgBeforeWithVpc)
+	dWithVpc.SetId("42")
+	if err := resourceRead(dWithVpc, clientset); err != nil {
+		t.Fatalf("resourceRead(vpcid=1): %v", err)
+	}
+	if got := dWithVpc.Get("vpcid").(int); got != 1 {
+		t.Fatalf("vpcid = %d, want 1", got)
+	}
+	diff, err = res.Diff(dWithVpc.State(), terraform.NewResourceConfigRaw(cfgAfter), nil)
+	if err != nil {
+		t.Fatalf("Diff migrating vpcid=1 state to dynamicvpcgroupid failed: %v", err)
+	}
+	if diff.Empty() || !diff.Attributes["dynamicvpcgroupid"].RequiresNew {
+		t.Fatalf("expected ForceNew diff for dynamicvpcgroupid from vpcid=1 state, got: %s", diff.GoString())
 	}
 }
 
@@ -692,16 +724,19 @@ func TestVNetDynamicVPCGroupKeepsVpcIDUnset(t *testing.T) {
 	}
 
 	res := Resource()
-	d := res.Data(nil)
-	d.SetId("42")
-
-	if err := resourceRead(d, clientset); err != nil {
+	importData := res.Data(nil)
+	importData.SetId("my-vnet")
+	imported, err := resourceImport(importData, clientset)
+	if err != nil {
+		t.Fatalf("resourceImport: %v", err)
+	}
+	if err := resourceRead(imported[0], clientset); err != nil {
 		t.Fatalf("resourceRead: %v", err)
 	}
-	if got := d.Get("vpcid").(int); got != 0 {
+	if got := imported[0].Get("vpcid").(int); got != 0 {
 		t.Fatalf("vpcid = %d, want 0 when dynamicvpcgroupid is set", got)
 	}
-	if got := d.Get("dynamicvpcgroupid").(int); got != 9 {
+	if got := imported[0].Get("dynamicvpcgroupid").(int); got != 9 {
 		t.Fatalf("dynamicvpcgroupid = %d, want 9", got)
 	}
 }
