@@ -1115,7 +1115,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 	tPorts := make(map[string]map[string]interface{})
 	tPortsId := make(map[int]map[string]interface{})
-	interfaces := groupID > 0 && isImport
+	interfaces := isImport
 	gatewayMap := make(map[string]map[string]interface{})
 	siteGatewayMap := make(map[int]map[string]map[string]interface{})
 	ifaceTagsMap := make(map[string]map[string]interface{})

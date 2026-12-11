@@ -140,7 +140,7 @@ func TestVNetImportPopulatesGatewaysPortsTagsAndVpcID(t *testing.T) {
 			"sites": []interface{}{
 				map[string]interface{}{
 					"id": 1,
-					"ports": []interface{}{
+					"interface": []interface{}{
 						map[string]interface{}{"id": 158, "vlanid": "2"},
 						map[string]interface{}{"id": 264, "vlanid": "2"},
 						map[string]interface{}{"id": 267, "vlanid": "10"},
@@ -173,20 +173,108 @@ func TestVNetImportPopulatesGatewaysPortsTagsAndVpcID(t *testing.T) {
 		return cfg
 	}
 
-	for _, includeVpcID := range []bool{true, false} {
-		name := "with_vpcid"
-		if !includeVpcID {
-			name = "without_vpcid"
+	for refresh := 0; refresh <= 2; refresh++ {
+		if refresh > 0 {
+			if err := resourceRead(imported[0], clientset); err != nil {
+				t.Fatalf("refresh %d resourceRead: %v", refresh, err)
+			}
+			state = imported[0].State()
 		}
-		t.Run(name, func(t *testing.T) {
-			diff, err := res.Diff(state, terraform.NewResourceConfigRaw(baseConfig(includeVpcID)), nil)
-			if err != nil {
-				t.Fatalf("Diff: %v", err)
+		sites := imported[0].Get("sites").([]interface{})
+		if len(sites) != 1 {
+			t.Fatalf("refresh %d: sites len = %d, want 1", refresh, len(sites))
+		}
+		sm := sites[0].(map[string]interface{})
+		if got := len(sm["interface"].(*schema.Set).List()); got != 3 {
+			t.Fatalf("refresh %d: sites.0.interface len = %d, want 3", refresh, got)
+		}
+		if got := len(sm["ports"].(*schema.Set).List()); got != 0 {
+			t.Fatalf("refresh %d: sites.0.ports len = %d, want 0", refresh, got)
+		}
+		for _, includeVpcID := range []bool{true, false} {
+			name := fmt.Sprintf("refresh_%d_with_vpcid", refresh)
+			if !includeVpcID {
+				name = fmt.Sprintf("refresh_%d_without_vpcid", refresh)
 			}
-			if !diff.Empty() {
-				t.Fatalf("expected empty diff after import, got: %s", diff.GoString())
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				diff, err := res.Diff(state, terraform.NewResourceConfigRaw(baseConfig(includeVpcID)), nil)
+				if err != nil {
+					t.Fatalf("Diff: %v", err)
+				}
+				if !diff.Empty() {
+					t.Fatalf("expected empty diff after import (refresh %d), got: %s", refresh, diff.GoString())
+				}
+			})
+		}
+	}
+}
+
+func TestVNetNonImportReadPreservesLegacyPorts(t *testing.T) {
+	vnetJSON := `{
+		"id": 42,
+		"name": "legacy-vnet",
+		"tenant": {"id": 1, "name": "Admin"},
+		"state": "active",
+		"ipFamily": "ipv4",
+		"l3vpn": true,
+		"dynamicVrf": false,
+		"vlan": 0,
+		"vxlanID": 10042,
+		"vpc": {"id": 1, "name": "System"},
+		"sites": [{"id": 1, "name": "dc1"}],
+		"ports": [
+			{"id": 158, "port": "swp1", "switchName": "sw01", "vlan": "2", "site": {"id": 1, "name": "dc1"}}
+		],
+		"gateways": [],
+		"portTags": [],
+		"tags": []
+	}`
+
+	srv := newVNetTestServer(t, vnetJSON, 1)
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	res := Resource()
+	cfg := map[string]interface{}{
+		"name":     "legacy-vnet",
+		"tenantid": 1,
+		"state":    "active",
+		"ipfamily": "ipv4",
+		"l3vpn":    true,
+		"sites": []interface{}{
+			map[string]interface{}{
+				"id": 1,
+				"ports": []interface{}{
+					map[string]interface{}{"id": 158, "vlanid": "2"},
+				},
+			},
+		},
+	}
+	d := schema.TestResourceDataRaw(t, res.Schema, cfg)
+	d.SetId("42")
+
+	for refresh := 1; refresh <= 2; refresh++ {
+		if err := resourceRead(d, clientset); err != nil {
+			t.Fatalf("refresh %d resourceRead: %v", refresh, err)
+		}
+		sm := d.Get("sites").([]interface{})[0].(map[string]interface{})
+		if got := len(sm["ports"].(*schema.Set).List()); got != 1 {
+			t.Fatalf("refresh %d: sites.0.ports len = %d, want 1", refresh, got)
+		}
+		if got := len(sm["interface"].(*schema.Set).List()); got != 0 {
+			t.Fatalf("refresh %d: sites.0.interface len = %d, want 0", refresh, got)
+		}
+		diff, err := res.Diff(d.State(), terraform.NewResourceConfigRaw(cfg), nil)
+		if err != nil {
+			t.Fatalf("refresh %d Diff: %v", refresh, err)
+		}
+		if !diff.Empty() {
+			t.Fatalf("refresh %d expected empty diff for legacy ports state, got: %s", refresh, diff.GoString())
+		}
 	}
 }
 
@@ -418,8 +506,8 @@ func TestVNetMultiSiteDoesNotDuplicateGateways(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resourceImport: %v", err)
 		}
-		// Run TWO consecutive refreshes to ensure interface tags and gateways are not duplicated on 2nd refresh.
-		for refresh := 1; refresh <= 2; refresh++ {
+		// Run import read plus TWO consecutive refreshes to ensure interface, tags, and gateways do not drift or duplicate.
+		for refresh := 1; refresh <= 3; refresh++ {
 			if err := resourceRead(imported[0], clientset); err != nil {
 				t.Fatalf("refresh %d resourceRead: %v", refresh, err)
 			}
@@ -427,6 +515,12 @@ func TestVNetMultiSiteDoesNotDuplicateGateways(t *testing.T) {
 			totalTags := 0
 			for _, rawSite := range imported[0].Get("sites").([]interface{}) {
 				sm := rawSite.(map[string]interface{})
+				if got := len(sm["interface"].(*schema.Set).List()); got != 1 {
+					t.Fatalf("refresh %d: site %d interface len = %d, want 1", refresh, sm["id"].(int), got)
+				}
+				if got := len(sm["ports"].(*schema.Set).List()); got != 0 {
+					t.Fatalf("refresh %d: site %d ports len = %d, want 0", refresh, sm["id"].(int), got)
+				}
 				totalGWs += len(sm["gateways"].(*schema.Set).List())
 				totalTags += len(sm["interfacetag"].(*schema.Set).List())
 			}
