@@ -60,6 +60,7 @@ func validateNTP(val interface{}, key string) (warns []string, errs []error) {
 	return warns, errs
 }
 
+//go:generate sh -c "unzip -Z1 \"$(go env GOROOT)/lib/time/zoneinfo.zip\" | grep -v '/$' | grep -vx Factory | sort > timezones.txt"
 //go:embed timezones.txt
 var embeddedTimeZones string
 

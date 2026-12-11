@@ -142,7 +142,7 @@ resource "netris_inventory_profile" "my-profile" {
 - **dnsservers** (List of String) List of IP addresses of DNS servers. Example `["1.1.1.1", "8.8.8.8"]`
 - **ipv6ssh** (List of String) List of IPv6 subnets allowed to ssh. Example `["2001:DB8::/32"]`
 - **ntpservers** (List of String) List of domain names or IP addresses of NTP servers. Example `["0.pool.ntp.org", "132.163.96.5"]`
-- **timezone** (String) Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
+- **timezone** (String) Devices using this inventory profile will adjust their system time to the selected timezone. Valid values are matched case-sensitively against the embedded IANA TZ database (`Factory` and `Local` are not accepted); zones outside the legacy controller list require Netris Controller 4.23.0 or later. See the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 
 <a id="nestedblock--customrule"></a>
 ### Nested Schema for `customrule`
