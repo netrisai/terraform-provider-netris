@@ -267,10 +267,24 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		if err != nil {
 			return nil, err
 		}
-		found = getByPrefix(vpcIPAMs, prefix)
-		if found == nil {
+		seenIDs := make(map[int]bool)
+		var matches []*ipam.IPAM
+		for _, a := range getAllByPrefix(vpcIPAMs, prefix) {
+			if a.Vpc.ID != vpcID {
+				continue
+			}
+			if a.ID <= 0 {
+				return nil, fmt.Errorf("invalid allocation ID %d returned for prefix %q in VPC %d", a.ID, prefix, vpcID)
+			}
+			if !seenIDs[a.ID] {
+				seenIDs[a.ID] = true
+				matches = append(matches, a)
+			}
+		}
+		if len(matches) == 0 {
 			return nil, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
 		}
+		found = matches[0]
 	} else {
 		prefix := rawID
 		defaultIPAMs, err := listIPAMForImport(clientset, 0)
@@ -279,29 +293,37 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		}
 		seenIDs := make(map[int]bool)
 		var matches []*ipam.IPAM
-		addMatches := func(list []*ipam.IPAM) {
+		addMatches := func(list []*ipam.IPAM) error {
 			for _, a := range getAllByPrefix(list, prefix) {
+				if a.ID <= 0 {
+					return fmt.Errorf("invalid allocation ID %d returned for prefix %q", a.ID, prefix)
+				}
 				if !seenIDs[a.ID] {
 					seenIDs[a.ID] = true
 					matches = append(matches, a)
 				}
 			}
+			return nil
 		}
-		addMatches(defaultIPAMs)
+		if err := addMatches(defaultIPAMs); err != nil {
+			return nil, err
+		}
 
 		vpcs, err := listVPCsForImport(clientset, prefix)
 		if err != nil {
 			return nil, err
 		}
 		for _, v := range vpcs {
-			if v == nil || v.IsDefault {
+			if v.IsDefault {
 				continue
 			}
 			vpcIPAMs, err := listIPAMForImport(clientset, v.ID)
 			if err != nil {
 				return nil, err
 			}
-			addMatches(vpcIPAMs)
+			if err := addMatches(vpcIPAMs); err != nil {
+				return nil, err
+			}
 		}
 
 		if len(matches) == 0 {
@@ -316,6 +338,10 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 			return nil, fmt.Errorf("multiple allocations found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
 		}
 		found = matches[0]
+	}
+
+	if found.ID <= 0 {
+		return nil, fmt.Errorf("invalid allocation ID %d returned for import %q", found.ID, rawID)
 	}
 
 	d.SetId(strconv.Itoa(found.ID))
@@ -356,6 +382,11 @@ func listVPCsForImport(clientset *api.Clientset, prefix string) ([]*v2vpc.VPC, e
 	if err := http.Decode(res.Data, &vpcs); err != nil {
 		return nil, err
 	}
+	for _, v := range vpcs {
+		if v == nil || v.ID <= 0 {
+			return nil, fmt.Errorf("failed to list VPCs: response contains invalid VPC entry")
+		}
+	}
 	return vpcs, nil
 }
 
@@ -388,12 +419,32 @@ func listIPAMForImport(clientset *api.Clientset, vpcID int) ([]*ipam.IPAM, error
 	if err := http.Decode(res.Data, &ipams); err != nil {
 		return nil, err
 	}
+	if err := validateIPAMTree(ipams); err != nil {
+		return nil, err
+	}
 	return ipams, nil
+}
+
+func validateIPAMTree(list []*ipam.IPAM) error {
+	for _, s := range list {
+		if s == nil {
+			return fmt.Errorf("failed to list IPAM allocations: response contains null entry")
+		}
+		if len(s.Children) > 0 {
+			if err := validateIPAMTree(s.Children); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
 	var out []*ipam.IPAM
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.Prefix == prefix && s.Type == "allocation" {
 			out = append(out, s)
 		}
@@ -406,6 +457,9 @@ func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
 
 func getByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.Prefix == prefix && s.Type == "allocation" {
 			return s
 		} else if len(s.Children) > 0 {
@@ -419,6 +473,9 @@ func getByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {
 
 func getByID(list []*ipam.IPAM, id int) *ipam.IPAM {
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.ID == id && s.Type == "allocation" {
 			return s
 		} else if len(s.Children) > 0 {

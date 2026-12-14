@@ -405,3 +405,180 @@ func TestAllocationImportOverlappingPrefixesAndDisambiguation(t *testing.T) {
 		}
 	})
 }
+
+func TestAllocationImportValidationEdgeCases(t *testing.T) {
+	t.Run("explicit vpcid,prefix rejects mismatched VPC when controller ignores filterByVpc", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+				{"id":12,"type":"allocation","name":"default-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}}
+			]}`))
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		d := Resource().Data(nil)
+		d.SetId("2,10.0.0.0/16")
+		imported, err := resourceImport(d, clientset)
+		if err == nil {
+			t.Fatalf("expected error when VPC 1 was returned for requested VPC 2, got imported=%v", imported)
+		}
+		if len(imported) != 0 {
+			t.Fatalf("expected empty imported slice on error, got %v", imported)
+		}
+		if d.Id() == "12" {
+			t.Fatalf("must not import VPC 1 allocation when VPC 2 was requested")
+		}
+	})
+
+	t.Run("explicit vpcid,prefix picks matching VPC when unfiltered list contains multiple VPCs", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+				{"id":12,"type":"allocation","name":"v1-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}},
+				{"id":22,"type":"allocation","name":"v2-alloc","prefix":"10.0.0.0/16","vpc":{"id":2,"name":"tenant-vpc"}}
+			]}`))
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		d := Resource().Data(nil)
+		d.SetId("2,10.0.0.0/16")
+		imported, err := resourceImport(d, clientset)
+		if err != nil {
+			t.Fatalf("resourceImport: %v", err)
+		}
+		if imported[0].Id() != "22" || imported[0].Get("vpcid").(int) != 2 {
+			t.Fatalf("got id=%s vpcid=%d, want id=22 vpcid=2", imported[0].Id(), imported[0].Get("vpcid").(int))
+		}
+	})
+
+	t.Run("rejects matched allocation with non-positive ID", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v2/ipam":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+					{"id":0,"type":"allocation","name":"bad-alloc","prefix":"10.0.0.0/16","vpc":{"id":2,"name":"tenant-vpc"}}
+				]}`))
+			case "/api/v2/vpc":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true}]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		for _, importID := range []string{"2,10.0.0.0/16", "10.0.0.0/16"} {
+			d := Resource().Data(nil)
+			d.SetId(importID)
+			imported, err := resourceImport(d, clientset)
+			if err == nil {
+				t.Fatalf("import %q: expected error for id=0, got imported=%v", importID, imported)
+			}
+			if !strings.Contains(err.Error(), "invalid allocation ID 0") {
+				t.Fatalf("import %q: unexpected error: %v", importID, err)
+			}
+		}
+	})
+
+	t.Run("rejects null IPAM entries and null nested children without panic", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "top-level null element",
+				body: `{"isSuccess":true,"data":[null]}`,
+			},
+			{
+				name: "nested null child",
+				body: `{"isSuccess":true,"data":[{"id":10,"type":"allocation","prefix":"10.0.0.0/8","vpc":{"id":2},"children":[null]}]}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				clientset, err := api.Client(srv.URL, "user", "pass", 5)
+				if err != nil {
+					t.Fatalf("api.Client: %v", err)
+				}
+
+				for _, importID := range []string{"2,10.0.0.0/16", "10.0.0.0/16"} {
+					d := Resource().Data(nil)
+					d.SetId(importID)
+					if _, err := resourceImport(d, clientset); err == nil {
+						t.Fatalf("import %q: expected error on %s, got nil", importID, tc.name)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("aborts bare import on null or non-positive VPC entry", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			vpcBody string
+		}{
+			{
+				name:    "null VPC entry",
+				vpcBody: `{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true},null]}`,
+			},
+			{
+				name:    "zero ID VPC entry",
+				vpcBody: `{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true},{"id":0,"name":"corrupt","isDefault":false}]}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v2/ipam":
+						_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+							{"id":12,"type":"allocation","name":"default-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}}
+						]}`))
+					case "/api/v2/vpc":
+						_, _ = w.Write([]byte(tc.vpcBody))
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				defer srv.Close()
+
+				clientset, err := api.Client(srv.URL, "user", "pass", 5)
+				if err != nil {
+					t.Fatalf("api.Client: %v", err)
+				}
+
+				d := Resource().Data(nil)
+				d.SetId("10.0.0.0/16")
+				imported, err := resourceImport(d, clientset)
+				if err == nil {
+					t.Fatalf("%s: expected error aborting bare import, got imported=%v", tc.name, imported)
+				}
+				if d.Id() == "12" {
+					t.Fatalf("%s: must not adopt default VPC match when VPC list is corrupted", tc.name)
+				}
+			})
+		}
+	})
+}

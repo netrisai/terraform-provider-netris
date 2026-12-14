@@ -428,25 +428,49 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
 		prefix := strings.TrimSpace(prefixPart)
 		if err != nil || vpcID <= 0 || prefix == "" {
-			return []*schema.ResourceData{d}, fmt.Errorf("invalid subnet import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
+			return nil, fmt.Errorf("invalid subnet import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
 		}
-		ipams, err := clientset.IPAM().GetSubnetsByVPC(vpcID)
+		ipams, err := listSubnetsForImport(clientset, vpcID)
 		if err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
-		found = GetByPrefix(ipams, prefix)
-		if found == nil {
-			return []*schema.ResourceData{d}, fmt.Errorf("subnet '%s' not found in VPC %d", prefix, vpcID)
+		seenIDs := make(map[int]bool)
+		var matches []*ipam.IPAM
+		for _, s := range getAllByPrefix(ipams, prefix) {
+			if s.Vpc.ID != vpcID {
+				continue
+			}
+			if s.ID <= 0 {
+				return nil, fmt.Errorf("invalid subnet ID %d returned for prefix %q in VPC %d", s.ID, prefix, vpcID)
+			}
+			if !seenIDs[s.ID] {
+				seenIDs[s.ID] = true
+				matches = append(matches, s)
+			}
 		}
+		if len(matches) == 0 {
+			return nil, fmt.Errorf("subnet '%s' not found in VPC %d", prefix, vpcID)
+		}
+		found = matches[0]
 	} else {
 		prefix := rawID
-		ipams, err := clientset.IPAM().GetSubnets()
+		ipams, err := listSubnetsForImport(clientset, 0)
 		if err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
-		matches := getAllByPrefix(ipams, prefix)
+		seenIDs := make(map[int]bool)
+		var matches []*ipam.IPAM
+		for _, s := range getAllByPrefix(ipams, prefix) {
+			if s.ID <= 0 {
+				return nil, fmt.Errorf("invalid subnet ID %d returned for prefix %q", s.ID, prefix)
+			}
+			if !seenIDs[s.ID] {
+				seenIDs[s.ID] = true
+				matches = append(matches, s)
+			}
+		}
 		if len(matches) == 0 {
-			return []*schema.ResourceData{d}, fmt.Errorf("subnet '%s' not found", prefix)
+			return nil, fmt.Errorf("subnet '%s' not found", prefix)
 		}
 		if len(matches) > 1 {
 			vpcIDs := make([]int, 0, len(matches))
@@ -454,24 +478,80 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 				vpcIDs = append(vpcIDs, s.Vpc.ID)
 			}
 			sort.Ints(vpcIDs)
-			return []*schema.ResourceData{d}, fmt.Errorf("multiple subnets found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
+			return nil, fmt.Errorf("multiple subnets found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
 		}
 		found = matches[0]
+	}
+
+	if found.ID <= 0 {
+		return nil, fmt.Errorf("invalid subnet ID %d returned for import %q", found.ID, rawID)
 	}
 
 	d.SetId(strconv.Itoa(found.ID))
 	if found.Vpc.ID > 0 {
 		if err := d.Set("vpcid", found.Vpc.ID); err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
 	}
 
 	return []*schema.ResourceData{d}, nil
 }
 
+func listSubnetsForImport(clientset *api.Clientset, vpcID int) ([]*ipam.IPAM, error) {
+	address := clientset.Client.URL.String() + v2address.IPAMSubnets
+	if vpcID > 0 {
+		address = fmt.Sprintf("%s?filterByVpc=%d", address, vpcID)
+	}
+	reply, err := clientset.Client.GetRequest(address)
+	if err != nil {
+		return nil, err
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		if msg := strings.TrimSpace(string(reply.Data)); msg != "" {
+			return nil, fmt.Errorf("failed to list IPAM subnets: %s", msg)
+		}
+		return nil, fmt.Errorf("failed to list IPAM subnets: HTTP %d", reply.StatusCode)
+	}
+	res, err := reply.Parse()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || !res.IsSuccess {
+		return nil, fmt.Errorf("failed to list IPAM subnets: %s", strings.TrimSpace(string(reply.Data)))
+	}
+	if _, ok := res.Data.([]interface{}); !ok {
+		return nil, fmt.Errorf("failed to list IPAM subnets: unexpected response data")
+	}
+	var ipams []*ipam.IPAM
+	if err := http.Decode(res.Data, &ipams); err != nil {
+		return nil, err
+	}
+	if err := validateIPAMTree(ipams); err != nil {
+		return nil, err
+	}
+	return ipams, nil
+}
+
+func validateIPAMTree(list []*ipam.IPAM) error {
+	for _, s := range list {
+		if s == nil {
+			return fmt.Errorf("failed to list IPAM subnets: response contains null entry")
+		}
+		if len(s.Children) > 0 {
+			if err := validateIPAMTree(s.Children); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
 	var out []*ipam.IPAM
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.Prefix == prefix && s.Type == "subnet" {
 			out = append(out, s)
 		}
@@ -484,6 +564,9 @@ func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
 
 func GetByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.Prefix == prefix && s.Type == "subnet" {
 			return s
 		} else if len(s.Children) > 0 {
@@ -497,6 +580,9 @@ func GetByPrefix(list []*ipam.IPAM, prefix string) *ipam.IPAM {
 
 func GetByID(list []*ipam.IPAM, id int) *ipam.IPAM {
 	for _, s := range list {
+		if s == nil {
+			continue
+		}
 		if s.ID == id && s.Type == "subnet" {
 			return s
 		} else if len(s.Children) > 0 {
