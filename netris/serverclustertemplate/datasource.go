@@ -49,7 +49,7 @@ func DataResource() *schema.Resource {
 	}
 }
 
-func listServerClusterTemplates(clientset *api.Clientset) ([]*serverclustertemplate.ServerClusterTemplate, error) {
+func listDataServerClusterTemplates(clientset *api.Clientset) ([]*serverclustertemplate.ServerClusterTemplate, error) {
 	address := clientset.Client.URL.String() + v2address.ServerClusterTemplate
 	reply, err := clientset.Client.GetRequest(address)
 	if err != nil {
@@ -68,13 +68,24 @@ func listServerClusterTemplates(clientset *api.Clientset) ([]*serverclustertempl
 	if data == nil || !data.IsSuccess {
 		return nil, fmt.Errorf("failed to list server cluster templates: %s", strings.TrimSpace(string(reply.Data)))
 	}
-	if _, ok := data.Data.([]interface{}); !ok {
+	rawList, ok := data.Data.([]interface{})
+	if !ok {
 		return nil, fmt.Errorf("failed to list server cluster templates: unexpected response data")
+	}
+	for _, elem := range rawList {
+		if elem == nil {
+			return nil, fmt.Errorf("failed to list server cluster templates: response contains null entry")
+		}
 	}
 
 	var items []*serverclustertemplate.ServerClusterTemplate
-	if err := http.Decode(data.Data, &items); err != nil {
+	if err := http.Decode(rawList, &items); err != nil {
 		return nil, err
+	}
+	for _, item := range items {
+		if item == nil || item.ID <= 0 {
+			return nil, fmt.Errorf("failed to list server cluster templates: response contains invalid entry")
+		}
 	}
 	return items, nil
 }
@@ -83,7 +94,7 @@ func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 	clientset := m.(*api.Clientset)
 	name := d.Get("name").(string)
 
-	items, err := listServerClusterTemplates(clientset)
+	items, err := listDataServerClusterTemplates(clientset)
 	if err != nil {
 		return err
 	}
