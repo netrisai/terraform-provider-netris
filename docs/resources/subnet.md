@@ -53,3 +53,13 @@ resource "netris_subnet" "my-subnet-mgmt" {
 - **siteids** (List of Number) List of sites IDs where this subnet is available.
 - **vpcid** (Number) ID of VPC. If not specified, the subnet will be created in the VPC marked as a default.
 - **globalrouting** (Boolean) Subnets with `Global Routing` enabled will be advertised from guest VPCs to the System VPC, and if the System VPC has upstream (Internet) connection such subnets will be advertised further upstream.
+
+## Import
+
+Subnets can be imported using the prefix, or `<vpcid>,<prefix>` when the same prefix exists in multiple VPCs:
+
+```shell
+terraform import netris_subnet.my_subnet 192.0.2.0/24
+terraform import netris_subnet.my_subnet 5,192.0.2.0/24
+terraform import netris_subnet.my_subnet_v6 5,2001:db8:1::/64
+```

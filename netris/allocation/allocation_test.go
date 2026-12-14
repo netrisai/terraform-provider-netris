@@ -210,6 +210,112 @@ func TestAllocationImportPropagatesVPCErrors(t *testing.T) {
 	}
 }
 
+func TestAllocationImportAbortsOnMalformedOrDeniedVPCList(t *testing.T) {
+	t.Run("200 isSuccess false null data on VPC list aborts import without adopting default VPC match", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+					{"id":12,"type":"allocation","name":"default-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}}
+				]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc":
+				_, _ = w.Write([]byte(`{"isSuccess":false,"data":null,"message":"vpc list failed"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		d := Resource().Data(nil)
+		d.SetId("10.0.0.0/16")
+		imported, err := resourceImport(d, clientset)
+		if err == nil {
+			t.Fatalf("expected error on isSuccess=false VPC list, got imported=%v", imported)
+		}
+		if len(imported) != 0 {
+			t.Fatalf("expected nil/empty imported slice on error, got %v", imported)
+		}
+		if d.Id() == "12" {
+			t.Fatalf("must not write matched allocation ID 12 when VPC scan failed")
+		}
+	})
+
+	t.Run("403 on VPC list returns hint to use vpcid,prefix", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+					{"id":12,"type":"allocation","name":"default-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}}
+				]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"isSuccess":false,"message":"forbidden"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		d := Resource().Data(nil)
+		d.SetId("10.0.0.0/16")
+		_, err = resourceImport(d, clientset)
+		if err == nil {
+			t.Fatalf("expected error on 403 VPC list, got nil")
+		}
+		if !strings.Contains(err.Error(), `"<vpcid>,10.0.0.0/16"`) {
+			t.Fatalf("expected error to suggest <vpcid>,<prefix>, got: %v", err)
+		}
+	})
+
+	t.Run("200 isSuccess false on secondary VPC IPAM aborts import", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ipam":
+				if r.URL.Query().Get("filterByVpc") == "5" {
+					_, _ = w.Write([]byte(`{"isSuccess":false,"data":null,"message":"ipam lookup failed"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+					{"id":12,"type":"allocation","name":"default-alloc","prefix":"10.0.0.0/16","vpc":{"id":1,"name":"System"}}
+				]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/vpc":
+				_, _ = w.Write([]byte(`{"isSuccess":true,"data":[
+					{"id":1,"name":"System","isDefault":true},
+					{"id":5,"name":"tenant-vpc","isDefault":false}
+				]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+
+		d := Resource().Data(nil)
+		d.SetId("10.0.0.0/16")
+		_, err = resourceImport(d, clientset)
+		if err == nil {
+			t.Fatalf("expected error when secondary VPC IPAM returned isSuccess=false, got nil")
+		}
+	})
+}
+
 func TestAllocationImportOverlappingPrefixesAndDisambiguation(t *testing.T) {
 	vpcListCalled := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

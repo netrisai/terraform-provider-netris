@@ -20,12 +20,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	stdhttp "net/http"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
+	v2vpc "github.com/netrisai/netriswebapi/v2/types/vpc"
 
 	api "github.com/netrisai/netriswebapi/v2"
 
@@ -259,21 +261,21 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
 		prefix := strings.TrimSpace(prefixPart)
 		if err != nil || vpcID <= 0 || prefix == "" {
-			return []*schema.ResourceData{d}, fmt.Errorf("invalid allocation import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
+			return nil, fmt.Errorf("invalid allocation import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", rawID)
 		}
-		vpcIPAMs, err := clientset.IPAM().GetByVPC(vpcID)
+		vpcIPAMs, err := listIPAMForImport(clientset, vpcID)
 		if err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
 		found = getByPrefix(vpcIPAMs, prefix)
 		if found == nil {
-			return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
+			return nil, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
 		}
 	} else {
 		prefix := rawID
-		defaultIPAMs, err := clientset.IPAM().Get()
+		defaultIPAMs, err := listIPAMForImport(clientset, 0)
 		if err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
 		seenIDs := make(map[int]bool)
 		var matches []*ipam.IPAM
@@ -287,23 +289,23 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		}
 		addMatches(defaultIPAMs)
 
-		vpcs, err := clientset.VPC().Get()
+		vpcs, err := listVPCsForImport(clientset, prefix)
 		if err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
 		for _, v := range vpcs {
-			if v.IsDefault {
+			if v == nil || v.IsDefault {
 				continue
 			}
-			vpcIPAMs, err := clientset.IPAM().GetByVPC(v.ID)
+			vpcIPAMs, err := listIPAMForImport(clientset, v.ID)
 			if err != nil {
-				return []*schema.ResourceData{d}, err
+				return nil, err
 			}
 			addMatches(vpcIPAMs)
 		}
 
 		if len(matches) == 0 {
-			return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
+			return nil, fmt.Errorf("allocation '%s' not found", prefix)
 		}
 		if len(matches) > 1 {
 			vpcIDs := make([]int, 0, len(matches))
@@ -311,7 +313,7 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 				vpcIDs = append(vpcIDs, a.Vpc.ID)
 			}
 			sort.Ints(vpcIDs)
-			return []*schema.ResourceData{d}, fmt.Errorf("multiple allocations found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
+			return nil, fmt.Errorf("multiple allocations found for prefix %q in VPCs %v; import using \"<vpcid>,%s\"", prefix, vpcIDs, prefix)
 		}
 		found = matches[0]
 	}
@@ -319,11 +321,74 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	d.SetId(strconv.Itoa(found.ID))
 	if found.Vpc.ID > 0 {
 		if err := d.Set("vpcid", found.Vpc.ID); err != nil {
-			return []*schema.ResourceData{d}, err
+			return nil, err
 		}
 	}
 
 	return []*schema.ResourceData{d}, nil
+}
+
+func listVPCsForImport(clientset *api.Clientset, prefix string) ([]*v2vpc.VPC, error) {
+	reply, err := clientset.Client.GetRequest(clientset.Client.URL.String() + "/api/v2/vpc")
+	if err != nil {
+		return nil, err
+	}
+	if reply.StatusCode == stdhttp.StatusUnauthorized || reply.StatusCode == stdhttp.StatusForbidden {
+		return nil, fmt.Errorf("cannot list VPCs to check for allocation %q across non-default VPCs (HTTP %d); import using \"<vpcid>,%s\"", prefix, reply.StatusCode, prefix)
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		if msg := strings.TrimSpace(string(reply.Data)); msg != "" {
+			return nil, fmt.Errorf("failed to list VPCs: %s", msg)
+		}
+		return nil, fmt.Errorf("failed to list VPCs: HTTP %d", reply.StatusCode)
+	}
+	res, err := reply.Parse()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || !res.IsSuccess {
+		return nil, fmt.Errorf("failed to list VPCs: %s", strings.TrimSpace(string(reply.Data)))
+	}
+	if _, ok := res.Data.([]interface{}); !ok {
+		return nil, fmt.Errorf("failed to list VPCs: unexpected response data")
+	}
+	var vpcs []*v2vpc.VPC
+	if err := http.Decode(res.Data, &vpcs); err != nil {
+		return nil, err
+	}
+	return vpcs, nil
+}
+
+func listIPAMForImport(clientset *api.Clientset, vpcID int) ([]*ipam.IPAM, error) {
+	address := clientset.Client.URL.String() + "/api/v2/ipam"
+	if vpcID > 0 {
+		address = fmt.Sprintf("%s?filterByVpc=%d", address, vpcID)
+	}
+	reply, err := clientset.Client.GetRequest(address)
+	if err != nil {
+		return nil, err
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		if msg := strings.TrimSpace(string(reply.Data)); msg != "" {
+			return nil, fmt.Errorf("failed to list IPAM allocations: %s", msg)
+		}
+		return nil, fmt.Errorf("failed to list IPAM allocations: HTTP %d", reply.StatusCode)
+	}
+	res, err := reply.Parse()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || !res.IsSuccess {
+		return nil, fmt.Errorf("failed to list IPAM allocations: %s", strings.TrimSpace(string(reply.Data)))
+	}
+	if _, ok := res.Data.([]interface{}); !ok {
+		return nil, fmt.Errorf("failed to list IPAM allocations: unexpected response data")
+	}
+	var ipams []*ipam.IPAM
+	if err := http.Decode(res.Data, &ipams); err != nil {
+		return nil, err
+	}
+	return ipams, nil
 }
 
 func getAllByPrefix(list []*ipam.IPAM, prefix string) []*ipam.IPAM {
