@@ -205,9 +205,44 @@ func TestValidateGroupPlanTime(t *testing.T) {
 		})
 	}
 
+	// Legacy "<parent>.main:{view,edit}" parent keys emit deprecation warnings without error.
+	deprecatedMain := []struct {
+		entry       string
+		replacement string
+	}{
+		{"net.main:view", "net:view"},
+		{"net.main:edit", "net:edit"},
+		{"services.main:view", "services:view"},
+		{"services.main:edit", "services:edit"},
+		{"accounts.main:view", "accounts:view"},
+		{"settings.main:edit", "settings:edit"},
+		{"api.main:view", "api:view"},
+	}
+	for _, tc := range deprecatedMain {
+		t.Run("deprecated-main/"+tc.entry, func(t *testing.T) {
+			cfg := terraform.NewResourceConfigRaw(map[string]interface{}{
+				"name":   "test-group",
+				"groups": []interface{}{tc.entry},
+			})
+			warns, errs := Resource().Validate(cfg)
+			if len(errs) > 0 {
+				t.Fatalf("expected deprecated parent key %q to pass without error, got: %v", tc.entry, errs)
+			}
+			if len(warns) == 0 {
+				t.Fatalf("expected deprecation warning for %q, got none", tc.entry)
+			}
+			if !strings.Contains(warns[0], tc.replacement) {
+				t.Fatalf("expected warning for %q to mention %q, got: %s", tc.entry, tc.replacement, warns[0])
+			}
+		})
+	}
+
 	invalid := []string{
-		"net.main:view",
-		"services.main:edit",
+		"foo.main:view",
+		"unknown.main:edit",
+		"net.main:admin",
+		"services.main:external-acl",
+		"net.bogus:view",
 		"net.inventoryprofiles:admin",
 		"net.unknown:view",
 		"unknown:view",
@@ -223,9 +258,12 @@ func TestValidateGroupPlanTime(t *testing.T) {
 				"name":   "test-group",
 				"groups": []interface{}{entry},
 			})
-			_, errs := Resource().Validate(cfg)
+			warns, errs := Resource().Validate(cfg)
 			if len(errs) == 0 {
 				t.Fatalf("expected validation error for %q, got none", entry)
+			}
+			if len(warns) > 0 {
+				t.Fatalf("expected no warnings for invalid entry %q, got: %v", entry, warns)
 			}
 		})
 	}
@@ -273,6 +311,108 @@ func TestViewOnlyBlocksWriteOn4xSections(t *testing.T) {
 		if slices.Contains(hidden, sec) || slices.Contains(readOnly, sec) {
 			t.Errorf("deferred section %s must not be in hidden or readOnly", sec)
 		}
+	}
+}
+
+func TestDeprecatedMainKeysMatchParentPermissions(t *testing.T) {
+	cases := []struct {
+		name      string
+		legacy    []string
+		canonical []string
+	}{
+		{
+			name:      "net.main:view matches net:view",
+			legacy:    []string{"net.main:view"},
+			canonical: []string{"net:view"},
+		},
+		{
+			name:      "services.main:edit matches services:edit",
+			legacy:    []string{"services.main:edit"},
+			canonical: []string{"services:edit"},
+		},
+		{
+			name:      "combined legacy main keys match canonical parent keys",
+			legacy:    []string{"net.main:view", "services.main:edit"},
+			canonical: []string{"net:view", "services:edit"},
+		},
+		{
+			name:      "all parent main keys match canonical parent keys",
+			legacy:    []string{"accounts.main:view", "api.main:view", "net.main:view", "services.main:edit", "settings.main:edit"},
+			canonical: []string{"accounts:view", "api:view", "net:view", "services:edit", "settings:edit"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			legacyEH, legacyERO := makeExceptionList(parseGroups(strings.Join(tc.legacy, ",")), mappings.getMap())
+			legacyHidden, legacyReadOnly := makePermLists(legacyEH, legacyERO, sectionNames)
+
+			canonEH, canonERO := makeExceptionList(parseGroups(strings.Join(tc.canonical, ",")), mappings.getMap())
+			canonHidden, canonReadOnly := makePermLists(canonEH, canonERO, sectionNames)
+
+			if !slices.Equal(legacyHidden, canonHidden) {
+				t.Fatalf("hidden mismatch for %v vs %v:\nlegacy: %v\ncanon:  %v", tc.legacy, tc.canonical, legacyHidden, canonHidden)
+			}
+			if !slices.Equal(legacyReadOnly, canonReadOnly) {
+				t.Fatalf("readOnly mismatch for %v vs %v:\nlegacy: %v\ncanon:  %v", tc.legacy, tc.canonical, legacyReadOnly, canonReadOnly)
+			}
+		})
+	}
+
+	// Verify end-to-end resourceCreate sends the exact same payload for legacy .main keys.
+	type payload struct {
+		Hidden   []string `json:"hidden"`
+		ReadOnly []string `json:"readOnly"`
+	}
+	var payloads []payload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body payload
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode POST body: %v", err)
+		}
+		payloads = append(payloads, body)
+		_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":61}}`))
+	}))
+	defer srv.Close()
+
+	clientset, err := api.Client(srv.URL, "user", "pass", 5)
+	if err != nil {
+		t.Fatalf("api.Client: %v", err)
+	}
+
+	for _, groups := range [][]interface{}{
+		{"net.main:view", "services.main:edit"},
+		{"net:view", "services:edit"},
+	} {
+		d := schema.TestResourceDataRaw(t, Resource().Schema, map[string]interface{}{
+			"name":   "compat-group",
+			"groups": groups,
+		})
+		if err := resourceCreate(d, clientset); err != nil {
+			t.Fatalf("resourceCreate(%v): %v", groups, err)
+		}
+	}
+
+	if len(payloads) != 2 {
+		t.Fatalf("expected 2 POST payloads, got %d", len(payloads))
+	}
+	if !slices.Equal(payloads[0].Hidden, payloads[1].Hidden) {
+		t.Fatalf("POST hidden differs:\nlegacy: %v\ncanon:  %v", payloads[0].Hidden, payloads[1].Hidden)
+	}
+	if !slices.Equal(payloads[0].ReadOnly, payloads[1].ReadOnly) {
+		t.Fatalf("POST readOnly differs:\nlegacy: %v\ncanon:  %v", payloads[0].ReadOnly, payloads[1].ReadOnly)
+	}
+	if !slices.Contains(payloads[0].ReadOnly, "NET") || slices.Contains(payloads[0].Hidden, "NET") {
+		t.Fatalf("expected NET to be visible and read-only, got hidden=%v readOnly=%v", payloads[0].Hidden, payloads[0].ReadOnly)
+	}
+	if slices.Contains(payloads[0].Hidden, "SERVICES") || slices.Contains(payloads[0].ReadOnly, "SERVICES") {
+		t.Fatalf("expected SERVICES to be editable (neither hidden nor readOnly), got hidden=%v readOnly=%v", payloads[0].Hidden, payloads[0].ReadOnly)
 	}
 }
 

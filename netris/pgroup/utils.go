@@ -37,10 +37,7 @@ func validateGroup(val interface{}, key string) (warns []string, errs []error) {
 
 		groupKey := match[1]
 		subkey := match[2]
-		if subkey == "main" {
-			errs = append(errs, fmt.Errorf("%s: unknown permission group %q", key, entry))
-			continue
-		}
+		explicitMain := subkey == "main"
 		if subkey == "" {
 			subkey = "main"
 		}
@@ -69,6 +66,9 @@ func validateGroup(val interface{}, key string) (warns []string, errs []error) {
 
 		switch action {
 		case "view", "edit":
+			if explicitMain {
+				warns = append(warns, fmt.Sprintf("%s: %q is deprecated; use \"%s:%s\" instead", key, entry, groupKey, action))
+			}
 		case "external-acl":
 			if groupKey != "services" || subkey != "acl" {
 				errs = append(errs, fmt.Errorf("%s: action %q is only valid for services.acl, got %q", key, action, entry))

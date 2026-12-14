@@ -73,6 +73,7 @@ resource "netris_permission_group" "my-group" {
 - `groups` is an allowlist: any tracked section omitted from `groups` is sent as `hidden` and `readOnly` on both create and update. A top-level key (`services:edit`, `net:edit`, `settings:edit`) grants access to all sections under that group, while `:view` keeps them visible and read-only.
 - Newly tracked 4.x sections under `services` (`dhcp`, `servercluster`, `serverclustertemplate`), `net` (`networklinks`, `vpc`, `vpcpeering`, `dynamicvpcgroup`, `pkeyledger`), and `settings` (`licensekey`) are now enforced. Existing configs using `net:edit`, `services:edit`, or `settings:edit` keep full edit access; configs that only list individual subkeys without a parent key will restrict newly tracked sections on the next apply unless those subkeys are added.
 - The legacy `net.inventoryprofiles` key is deprecated (Inventory Profiles are controlled under `net.inventory`) and emits a deprecation warning instead of failing validation.
+- Legacy `<group>.main:{view,edit}` keys (for example, `net.main:view` or `services.main:edit`) are deprecated in favor of `<group>:{view,edit}` and emit a deprecation warning.
 - Unknown permission group keys now fail at plan time.
 
 
