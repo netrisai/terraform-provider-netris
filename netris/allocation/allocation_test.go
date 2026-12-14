@@ -621,4 +621,86 @@ func TestAllocationImportValidationEdgeCases(t *testing.T) {
 			t.Fatalf("expected deduplicated ID 51, got imported=%v err=%v", imported, err)
 		}
 	})
+
+	t.Run("bare import rejects missing VPC ID, filtered wrong VPC, and same ID across different VPCs", func(t *testing.T) {
+		t.Run("missing vpc id", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v2/ipam":
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":12,"type":"allocation","name":"a1","prefix":"10.0.0.0/16"}]}`))
+				case "/api/v2/vpc":
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			clientset, err := api.Client(srv.URL, "user", "pass", 5)
+			if err != nil {
+				t.Fatalf("api.Client: %v", err)
+			}
+			d := Resource().Data(nil)
+			d.SetId("10.0.0.0/16")
+			if _, err := resourceImport(d, clientset); err == nil || !strings.Contains(err.Error(), "missing VPC ID") {
+				t.Fatalf("expected missing VPC ID error, got: %v", err)
+			}
+		})
+
+		t.Run("filtered scan ignores wrong VPC response", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v2/ipam":
+					if r.URL.Query().Get("filterByVpc") == "2" {
+						_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":12,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":1}}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+				case "/api/v2/vpc":
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true},{"id":2,"name":"v2","isDefault":false}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			clientset, err := api.Client(srv.URL, "user", "pass", 5)
+			if err != nil {
+				t.Fatalf("api.Client: %v", err)
+			}
+			d := Resource().Data(nil)
+			d.SetId("10.0.0.0/16")
+			if _, err := resourceImport(d, clientset); err == nil {
+				t.Fatalf("expected error when filtered VPC 2 scan returns VPC 1 entry, got nil")
+			}
+		})
+
+		t.Run("same ID with inconsistent VPC IDs", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v2/ipam":
+					if r.URL.Query().Get("filterByVpc") == "2" {
+						_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":12,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":2}}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":12,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":1}}]}`))
+				case "/api/v2/vpc":
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":1,"name":"System","isDefault":true},{"id":2,"name":"v2","isDefault":false}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			clientset, err := api.Client(srv.URL, "user", "pass", 5)
+			if err != nil {
+				t.Fatalf("api.Client: %v", err)
+			}
+			d := Resource().Data(nil)
+			d.SetId("10.0.0.0/16")
+			if _, err := resourceImport(d, clientset); err == nil || !strings.Contains(err.Error(), "inconsistent VPC IDs") {
+				t.Fatalf("expected inconsistent VPC IDs error, got: %v", err)
+			}
+		})
+	})
 }

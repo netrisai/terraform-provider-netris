@@ -299,21 +299,31 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		if err != nil {
 			return nil, err
 		}
-		seenIDs := make(map[int]bool)
+		seenVPCByID := make(map[int]int)
 		var matches []*ipam.IPAM
-		addMatches := func(list []*ipam.IPAM) error {
+		addMatches := func(list []*ipam.IPAM, expectedVPCID int) error {
 			for _, a := range getAllByPrefix(list, prefix) {
 				if a.ID <= 0 {
 					return fmt.Errorf("invalid allocation ID %d returned for prefix %q", a.ID, prefix)
 				}
-				if !seenIDs[a.ID] {
-					seenIDs[a.ID] = true
-					matches = append(matches, a)
+				if a.Vpc.ID <= 0 {
+					return fmt.Errorf("allocation ID %d for prefix %q is missing VPC ID", a.ID, prefix)
 				}
+				if expectedVPCID > 0 && a.Vpc.ID != expectedVPCID {
+					continue
+				}
+				if prevVPCID, exists := seenVPCByID[a.ID]; exists {
+					if prevVPCID != a.Vpc.ID {
+						return fmt.Errorf("inconsistent VPC IDs (%d and %d) returned for allocation ID %d (%q)", prevVPCID, a.Vpc.ID, a.ID, prefix)
+					}
+					continue
+				}
+				seenVPCByID[a.ID] = a.Vpc.ID
+				matches = append(matches, a)
 			}
 			return nil
 		}
-		if err := addMatches(defaultIPAMs); err != nil {
+		if err := addMatches(defaultIPAMs, 0); err != nil {
 			return nil, err
 		}
 
@@ -329,7 +339,7 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 			if err != nil {
 				return nil, err
 			}
-			if err := addMatches(vpcIPAMs); err != nil {
+			if err := addMatches(vpcIPAMs, v.ID); err != nil {
 				return nil, err
 			}
 		}

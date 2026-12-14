@@ -466,16 +466,23 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		if err != nil {
 			return nil, err
 		}
-		seenIDs := make(map[int]bool)
+		seenVPCByID := make(map[int]int)
 		var matches []*ipam.IPAM
 		for _, s := range getAllByPrefix(ipams, prefix) {
 			if s.ID <= 0 {
 				return nil, fmt.Errorf("invalid subnet ID %d returned for prefix %q", s.ID, prefix)
 			}
-			if !seenIDs[s.ID] {
-				seenIDs[s.ID] = true
-				matches = append(matches, s)
+			if s.Vpc.ID <= 0 {
+				return nil, fmt.Errorf("subnet ID %d for prefix %q is missing VPC ID", s.ID, prefix)
 			}
+			if prevVPCID, exists := seenVPCByID[s.ID]; exists {
+				if prevVPCID != s.Vpc.ID {
+					return nil, fmt.Errorf("inconsistent VPC IDs (%d and %d) returned for subnet ID %d (%q)", prevVPCID, s.Vpc.ID, s.ID, prefix)
+				}
+				continue
+			}
+			seenVPCByID[s.ID] = s.Vpc.ID
+			matches = append(matches, s)
 		}
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("subnet '%s' not found", prefix)
