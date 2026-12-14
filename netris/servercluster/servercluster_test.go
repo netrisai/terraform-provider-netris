@@ -207,6 +207,11 @@ func TestResourceCreate_TemplateList200NullOrFailureBody(t *testing.T) {
 			body: `{"isSuccess":false,"message":"boom"}`,
 			want: `failed to list server cluster templates: {"isSuccess":false,"message":"boom"}`,
 		},
+		{
+			name: "isSuccess true with null data",
+			body: `{"isSuccess":true,"data":null}`,
+			want: "failed to list server cluster templates: unexpected response data",
+		},
 	}
 
 	for _, tc := range cases {

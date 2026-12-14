@@ -19,10 +19,14 @@ package serverclustertemplate
 import (
 	"encoding/json"
 	"fmt"
+	stdhttp "net/http"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
+	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
+	v2address "github.com/netrisai/netriswebapi/http/addresses/v2"
 	"github.com/netrisai/netriswebapi/v2/types/serverclustertemplate"
 )
 
@@ -45,11 +49,41 @@ func DataResource() *schema.Resource {
 	}
 }
 
+func listServerClusterTemplates(clientset *api.Clientset) ([]*serverclustertemplate.ServerClusterTemplate, error) {
+	address := clientset.Client.URL.String() + v2address.ServerClusterTemplate
+	reply, err := clientset.Client.GetRequest(address)
+	if err != nil {
+		return nil, err
+	}
+	if reply.StatusCode != stdhttp.StatusOK {
+		if msg := strings.TrimSpace(string(reply.Data)); msg != "" {
+			return nil, fmt.Errorf("failed to list server cluster templates: %s", msg)
+		}
+		return nil, fmt.Errorf("failed to list server cluster templates: HTTP %d", reply.StatusCode)
+	}
+	data, err := reply.Parse()
+	if err != nil {
+		return nil, err
+	}
+	if data == nil || !data.IsSuccess {
+		return nil, fmt.Errorf("failed to list server cluster templates: %s", strings.TrimSpace(string(reply.Data)))
+	}
+	if _, ok := data.Data.([]interface{}); !ok {
+		return nil, fmt.Errorf("failed to list server cluster templates: unexpected response data")
+	}
+
+	var items []*serverclustertemplate.ServerClusterTemplate
+	if err := http.Decode(data.Data, &items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 	clientset := m.(*api.Clientset)
 	name := d.Get("name").(string)
 
-	items, err := clientset.ServerClusterTemplate().Get()
+	items, err := listServerClusterTemplates(clientset)
 	if err != nil {
 		return err
 	}
@@ -64,6 +98,9 @@ func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 
 	if found == nil {
 		return fmt.Errorf("server cluster template '%s' not found", name)
+	}
+	if found.ID <= 0 {
+		return fmt.Errorf("server cluster template '%s' has invalid ID %d", name, found.ID)
 	}
 
 	netrisVNETs := make([]interface{}, 0, len(found.Vnets))

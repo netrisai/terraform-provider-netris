@@ -126,6 +126,62 @@ func TestDataResourceRead_APIError(t *testing.T) {
 	}
 }
 
+func TestDataResourceRead_RejectsMalformedFailureAndForbiddenResponses(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "200 null body does not panic",
+			status: http.StatusOK,
+			body:   `null`,
+		},
+		{
+			name:   "200 isSuccess false with populated data is rejected",
+			status: http.StatusOK,
+			body:   `{"isSuccess": false, "data": [{"id": 35, "name": "gpu-template", "vnets": []}]}`,
+		},
+		{
+			name:   "200 isSuccess true with null data is rejected",
+			status: http.StatusOK,
+			body:   `{"isSuccess": true, "data": null}`,
+		},
+		{
+			name:   "200 matched item with non-positive ID is rejected",
+			status: http.StatusOK,
+			body:   `{"isSuccess": true, "data": [{"id": 0, "name": "gpu-template", "vnets": []}]}`,
+		},
+		{
+			name:   "403 forbidden returns error in data source",
+			status: http.StatusForbidden,
+			body:   `{"isSuccess": false, "message": "forbidden"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := newTestClientset(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+
+			d := schema.TestResourceDataRaw(t, DataResource().Schema, map[string]interface{}{
+				"name": "gpu-template",
+			})
+
+			err := dataResourceRead(d, cs)
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil (id=%q)", tc.name, d.Id())
+			}
+			if d.Id() != "" {
+				t.Fatalf("expected empty id on error for %s, got %q", tc.name, d.Id())
+			}
+		})
+	}
+}
+
 func TestDataResourceRead_EmptyAndNilVnets(t *testing.T) {
 	cs := newTestClientset(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

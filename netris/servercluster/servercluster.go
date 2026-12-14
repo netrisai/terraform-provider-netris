@@ -283,6 +283,9 @@ func validateServerClusterTemplateExists(clientset *api.Clientset, templateID in
 	if data == nil || !data.IsSuccess {
 		return fmt.Errorf("failed to list server cluster templates: %s", string(reply.Data))
 	}
+	if _, ok := data.Data.([]interface{}); !ok {
+		return fmt.Errorf("failed to list server cluster templates: unexpected response data")
+	}
 
 	var templates []*sct.ServerClusterTemplate
 	if err := http.Decode(data.Data, &templates); err != nil {
