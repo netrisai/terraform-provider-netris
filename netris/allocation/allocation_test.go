@@ -581,4 +581,44 @@ func TestAllocationImportValidationEdgeCases(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("explicit vpcid,prefix rejects multiple distinct IDs and deduplicates identical IDs", func(t *testing.T) {
+		for _, body := range []string{
+			`{"isSuccess":true,"data":[{"id":51,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":2}},{"id":81,"type":"allocation","name":"a2","prefix":"10.0.0.0/16","vpc":{"id":2}}]}`,
+			`{"isSuccess":true,"data":[{"id":81,"type":"allocation","name":"a2","prefix":"10.0.0.0/16","vpc":{"id":2}},{"id":51,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":2}}]}`,
+		} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			clientset, err := api.Client(srv.URL, "user", "pass", 5)
+			if err != nil {
+				srv.Close()
+				t.Fatalf("api.Client: %v", err)
+			}
+			d := Resource().Data(nil)
+			d.SetId("2,10.0.0.0/16")
+			_, err = resourceImport(d, clientset)
+			srv.Close()
+			if err == nil || !strings.Contains(err.Error(), "multiple allocations") || !strings.Contains(err.Error(), "[51 81]") {
+				t.Fatalf("expected ambiguity error for [51 81], got: %v", err)
+			}
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":[{"id":51,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":2}},{"id":51,"type":"allocation","name":"a1","prefix":"10.0.0.0/16","vpc":{"id":2}}]}`))
+		}))
+		defer srv.Close()
+		clientset, err := api.Client(srv.URL, "user", "pass", 5)
+		if err != nil {
+			t.Fatalf("api.Client: %v", err)
+		}
+		d := Resource().Data(nil)
+		d.SetId("2,10.0.0.0/16")
+		imported, err := resourceImport(d, clientset)
+		if err != nil || imported[0].Id() != "51" {
+			t.Fatalf("expected deduplicated ID 51, got imported=%v err=%v", imported, err)
+		}
+	})
 }

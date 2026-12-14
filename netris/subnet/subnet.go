@@ -451,6 +451,14 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("subnet '%s' not found in VPC %d", prefix, vpcID)
 		}
+		if len(matches) > 1 {
+			ids := make([]int, 0, len(matches))
+			for _, s := range matches {
+				ids = append(ids, s.ID)
+			}
+			sort.Ints(ids)
+			return nil, fmt.Errorf("multiple subnets found for prefix %q in VPC %d (IDs %v)", prefix, vpcID, ids)
+		}
 		found = matches[0]
 	} else {
 		prefix := rawID

@@ -284,6 +284,14 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
 		}
+		if len(matches) > 1 {
+			ids := make([]int, 0, len(matches))
+			for _, a := range matches {
+				ids = append(ids, a.ID)
+			}
+			sort.Ints(ids)
+			return nil, fmt.Errorf("multiple allocations found for prefix %q in VPC %d (IDs %v)", prefix, vpcID, ids)
+		}
 		found = matches[0]
 	} else {
 		prefix := rawID
