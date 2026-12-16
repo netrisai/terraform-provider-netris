@@ -21,40 +21,51 @@ terraform {
   required_providers {
     netris = {
       source  = "netrisai/netris"
-      version = ">= 2.1.0"
+      version = ">= 3.7.0"
     }
   }
   required_version = ">= 0.13"
 }
 
-# Configure the Netris Provider.
 provider "netris" {
-  address = var.controller_address                                                    # overwrite env: NETRIS_ADDRESS
-  login = var.controller_login                                                        # overwrite env: NETRIS_LOGIN
-  password = var.controller_password                                                  # overwrite env: NETRIS_PASSWORD
+  address  = var.controller_address
+  login    = var.controller_login
+  password = var.controller_password
 }
 ```
 
-### Argument Reference
+Choose the provider version that matches your controller in the [compatibility table](#compatibility-with-netris-controller).
+
+Credentials can be passed through environment variables instead of the `provider` block:
+
+```sh
+export NETRIS_ADDRESS=https://netris.example.com
+export NETRIS_LOGIN=<login>
+export NETRIS_PASSWORD=<password>
+```
+
+```hcl
+provider "netris" {}
+```
+
+## Argument Reference
 
 The provider supports the following arguments:
 
-* `address` - (Required) This is your Netris-Controller address `(http://example.com)`. This can
+* `address` - (Required) Netris-Controller address, for example `https://netris.example.com`. Can
   also be specified with the `NETRIS_ADDRESS` environment variable.
-* `login` - (Required) This is your Netris-Controller login. This can
+* `login` - (Required) Netris-Controller login. Can
   also be specified with the `NETRIS_LOGIN` environment variable.
-* `password` - (Required) This is your Netris-Controller password. This can
+* `password` - (Required) Netris-Controller password. Can
   also be specified with the `NETRIS_PASSWORD` environment variable.
 
-
-### Compatibility with Netris-Controller
+## Compatibility with Netris-Controller
 
   | Provider version | Controller version |
   | -----------------| -------------------|
   | `v1.X`           | `v3.0`             |
   | `v2.X`           | `v3.1+`            |
-  | `v3.X`           | `v4.0+`            |
-  | `v3.3`           | `v4.3+`            |
+  | `v3.2`           | `v4.0+`            |
   | `v3.5`           | `v4.3+`            |
   | `v3.6`           | `v4.4+`            |
   | `v3.6.8`         | `v4.9.0+`          |
@@ -68,25 +79,24 @@ The provider supports the following arguments:
   | `v3.6.24+`       | `v4.19.0+`         |
   | `v3.6.25+`       | `v4.21.0+`         |
   | `v3.7.0+`        | `v4.23.0+`         |
-  
-## A simple infrastructure creation example
+
+## Infrastructure Example
 
 ```hcl
 terraform {
   required_providers {
     netris = {
       source  = "netrisai/netris"
-      version = ">= 3.3.0"
+      version = ">= 3.7.0"
     }
   }
   required_version = ">= 0.13"
 }
 
-# Configure the Netris Provider.
 provider "netris" {
-  address = var.controller_address                                                    # overwrite env: NETRIS_ADDRESS
-  login = var.controller_login                                                        # overwrite env: NETRIS_LOGIN
-  password = var.controller_password                                                  # overwrite env: NETRIS_PASSWORD
+  address  = var.controller_address
+  login    = var.controller_login
+  password = var.controller_password
 }
 
 data "netris_tenant" "admin"{
@@ -96,28 +106,22 @@ data "netris_tenant" "admin"{
 resource "netris_site" "santa-clara" {
   name = "Santa Clara"
   publicasn = 65001
-  rohasn = 65502
-  vmasn = 65503
-  rohroutingprofile = "default"
   acldefaultpolicy = "permit"
 }
 
 resource "netris_allocation" "my-allocation-mgmt" {
   name = "my-allocation-mgmt"
   prefix = "192.0.2.0/24"
-  tenantid = data.netris_tenant.admin.id
 }
 
 resource "netris_allocation" "my-allocation-loopback" {
   name = "my-allocation-loopback"
   prefix = "198.51.100.0/24"
-  tenantid = data.netris_tenant.admin.id
 }
 
 resource "netris_allocation" "my-allocation-common" {
   name = "my-allocation-common"
   prefix = "203.0.113.0/24"
-  tenantid = data.netris_tenant.admin.id
 }
 
 resource "netris_subnet" "my-subnet-mgmt" {
