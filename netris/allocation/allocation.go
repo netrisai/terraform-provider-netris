@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
@@ -244,17 +245,42 @@ func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceDa
 	log.Println("[DEBUG] allocation resourceImport")
 	clientset := m.(*api.Clientset)
 
-	ipams, err := clientset.IPAM().Get()
+	importID := d.Id()
+	prefix := importID
+	vpcID := 0
+	if vpcPart, prefixPart, ok := strings.Cut(importID, ","); ok {
+		var err error
+		vpcID, err = strconv.Atoi(strings.TrimSpace(vpcPart))
+		prefix = strings.TrimSpace(prefixPart)
+		if err != nil || vpcID <= 0 || prefix == "" {
+			return []*schema.ResourceData{d}, fmt.Errorf("invalid allocation import ID %q: expected \"<prefix>\" or \"<vpcid>,<prefix>\"", importID)
+		}
+	}
+
+	var ipams []*ipam.IPAM
+	var err error
+	if vpcID > 0 {
+		ipams, err = clientset.IPAM().GetByVPC(vpcID)
+	} else {
+		ipams, err = clientset.IPAM().Get()
+	}
 	if err != nil {
 		return []*schema.ResourceData{d}, err
 	}
-	prefix := d.Id()
 	ipam := getByPrefix(ipams, prefix)
 	if ipam == nil {
+		if vpcID > 0 {
+			return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found in VPC %d", prefix, vpcID)
+		}
 		return []*schema.ResourceData{d}, fmt.Errorf("allocation '%s' not found", prefix)
 	}
 
 	d.SetId(strconv.Itoa(ipam.ID))
+	if vpcID > 0 {
+		if err := d.Set("vpcid", vpcID); err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+	}
 
 	return []*schema.ResourceData{d}, nil
 }

@@ -1630,8 +1630,31 @@ func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
 	clientset := m.(*api.Clientset)
 
+	importID := d.Id()
+	if vpcPart, namePart, ok := strings.Cut(importID, ","); ok {
+		vpcID, err := strconv.Atoi(strings.TrimSpace(vpcPart))
+		name := strings.TrimSpace(namePart)
+		if err != nil || vpcID <= 0 || name == "" {
+			return []*schema.ResourceData{d}, fmt.Errorf("invalid vnet import ID %q: expected \"<name>\" or \"<vpcid>,<name>\"", importID)
+		}
+		vpcVnets, err := clientset.VNet().GetByVPC(vpcID)
+		if err != nil {
+			return []*schema.ResourceData{d}, err
+		}
+		for _, vnet := range vpcVnets {
+			if vnet.Name == name {
+				d.SetId(strconv.Itoa(vnet.ID))
+				if err := d.Set("vpcid", vpcID); err != nil {
+					return []*schema.ResourceData{d}, err
+				}
+				return []*schema.ResourceData{d}, nil
+			}
+		}
+		return []*schema.ResourceData{d}, fmt.Errorf("vnet '%s' not found in VPC %d", name, vpcID)
+	}
+
 	vnets, _ := clientset.VNet().Get()
-	name := d.Id()
+	name := importID
 	for _, vnet := range vnets {
 		if vnet.Name == name {
 			d.SetId(strconv.Itoa(vnet.ID))
