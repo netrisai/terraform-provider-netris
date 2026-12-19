@@ -35,3 +35,17 @@ resource "netris_allocation" "my-allocation-mgmt" {
 ### Optional
 
 - **vpcid** (Number) ID of VPC. If not specified, the allocation will be created in the VPC marked as a default.
+
+## Import
+
+Allocations in the default VPC can be imported by prefix:
+
+```shell
+terraform import netris_allocation.my-allocation 192.0.2.0/24
+```
+
+For an allocation in another VPC, prefix the allocation prefix with the VPC ID. The VPC ID is written to `vpcid` in the state:
+
+```shell
+terraform import netris_allocation.my-allocation "2,10.50.0.0/16"
+```

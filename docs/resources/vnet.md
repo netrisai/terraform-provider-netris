@@ -250,4 +250,10 @@ Import by V-Net name (or numeric API ID):
 terraform import netris_vnet.dynamic-access dynamic-access
 ```
 
+For a V-Net in a non-default VPC, prefix the name with the VPC ID. The VPC ID is written to `vpcid` in the state:
+
+```sh
+terraform import netris_vnet.my-vnet "2,my-vnet"
+```
+
 Configure `l3vpn = true`, the actual `dynamicvpcgroupid`, and the imported sites/interfaces. Imported interfaces use numeric IDs.
