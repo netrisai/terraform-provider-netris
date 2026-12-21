@@ -54,6 +54,7 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the allocation will be created in the VPC marked as a default.",
 			},
@@ -160,11 +161,9 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if currentVpcId > 0 {
-		err = d.Set("vpcid", ipam.Vpc.ID)
-		if err != nil {
-			return err
-		}
+	err = d.Set("vpcid", ipam.Vpc.ID)
+	if err != nil {
+		return err
 	}
 	return nil
 }

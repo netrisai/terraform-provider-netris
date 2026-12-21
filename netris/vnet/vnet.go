@@ -254,6 +254,7 @@ func Resource() *schema.Resource {
 			"vpcid": {
 				ForceNew:    true,
 				Optional:    true,
+				Computed:    true,
 				Type:        schema.TypeInt,
 				Description: "ID of VPC. If not specified, the V-Net will be created in the VPC marked as a default.",
 			},
@@ -1051,8 +1052,6 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	currentVpcId := d.Get("vpcid").(int)
-
 	d.SetId(strconv.Itoa(vnetresp.ID))
 	err = d.Set("name", vnetresp.Name)
 	if err != nil {
@@ -1076,8 +1075,8 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	var subnets []*ipam.IPAM
-	if currentVpcId > 0 {
-		subnets, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
+	if vnetresp.Vpc.ID > 0 {
+		subnets, err = clientset.IPAM().GetSubnetsByVPC(vnetresp.Vpc.ID)
 	} else {
 		subnets, err = clientset.IPAM().GetSubnets()
 	}
@@ -1291,11 +1290,9 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 
-	if currentVpcId > 0 {
-		err = d.Set("vpcid", vnetresp.Vpc.ID)
-		if err != nil {
-			return err
-		}
+	err = d.Set("vpcid", vnetresp.Vpc.ID)
+	if err != nil {
+		return err
 	}
 
 	var dhcpRelay []map[string]interface{}
