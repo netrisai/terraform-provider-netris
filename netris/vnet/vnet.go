@@ -1097,7 +1097,8 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 	tPorts := make(map[string]map[string]interface{})
 	tPortsId := make(map[int]map[string]interface{})
-	interfaces := groupID > 0 && len(sitesT) == 0
+	importing := len(sitesT) == 0
+	interfaces := importing
 	gatewayMap := make(map[string]map[string]interface{})
 	ifaceTagsMap := make(map[string]map[string]interface{})
 
@@ -1164,9 +1165,14 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 						port.Vlan = "1"
 					}
 				}
-				if groupID > 0 && len(sitesT) == 0 {
+				if importing {
 					m["id"] = port.ID
-					if port.Vlan != "1" && port.Untagged {
+					if groupID == 0 && vnetresp.Vlan > 0 && port.Vlan == strconv.Itoa(vnetresp.Vlan) {
+						port.Vlan = "1"
+						if !port.Untagged {
+							m["untagged"] = "no"
+						}
+					} else if port.Vlan != "1" && port.Untagged {
 						m["untagged"] = "yes"
 					}
 				}
@@ -1230,13 +1236,17 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 				}
 			}
 			if siteID == site.ID {
-				if m, ok := gatewayMap[gateway.Prefix]; ok {
+				m, ok := gatewayMap[gateway.Prefix]
+				if !ok && importing {
+					m, ok = make(map[string]interface{}), true
+				}
+				if ok {
 					m["prefix"] = gateway.Prefix
 					m["vlanid"] = gateway.Vlan
 					m["dhcp"] = "disabled"
 					if gateway.DHCPEnabled {
 						m["dhcp"] = "enabled"
-						if m["dhcpstartip"].(string) != "" {
+						if gateway.DHCP != nil && (importing || m["dhcpstartip"].(string) != "") {
 							m["dhcpoptionsetid"] = gateway.DHCP.OptionSet.ID
 							m["dhcpstartip"] = gateway.DHCP.Start
 							m["dhcpendip"] = gateway.DHCP.End
@@ -1249,7 +1259,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 		interfacePortsList := make([]interface{}, 0)
 		for _, portTag := range vnetresp.PortTags {
-			if m, ok := ifaceTagsMap[portTag.Name]; ok {
+			m, ok := ifaceTagsMap[portTag.Name]
+			if !ok && importing {
+				m, ok = make(map[string]interface{}), true
+			}
+			if ok {
 				m["tag"] = portTag.Name
 				m["accessmode"] = portTag.AccessMode
 				interfacePortsList = append(interfacePortsList, m)
