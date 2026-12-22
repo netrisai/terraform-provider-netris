@@ -48,9 +48,10 @@ func Resource() *schema.Resource {
 				Optional: true,
 				Type:     schema.TypeList,
 				Elem: &schema.Schema{
-					Type: schema.TypeString,
+					Type:         schema.TypeString,
+					ValidateFunc: validateGroup,
 				},
-				Description: "List of groups. Example: `[\"services.l4loadbalancer:view\"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`",
+				Description: "List of groups. Example: `[\"services.l4loadbalancer:view\"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`. Unknown keys are rejected. Sections that are not listed are hidden and read-only. Inventory Profiles are controlled by `net.inventory`",
 			},
 		},
 		Create: resourceCreate,
