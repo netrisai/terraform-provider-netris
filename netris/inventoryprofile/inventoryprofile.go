@@ -67,7 +67,7 @@ func Resource() *schema.Resource {
 				ValidateFunc: validateTimeZone,
 				Optional:     true,
 				Type:         schema.TypeString,
-				Description:  "Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).",
+				Description:  "Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a case-sensitive name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), except `Factory`. Names that are not available in the controller UI require Netris Controller 4.24.0 or later.",
 			},
 			"ntpservers": {
 				Optional:    true,
