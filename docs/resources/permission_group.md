@@ -34,7 +34,6 @@ resource "netris_permission_group" "my-group" {
     "net:view",
     "net.topology:view",
     "net.inventory:view",
-    "net.inventoryprofiles:view",
     "net.switchports:view",
     "net.sites:view",
     "net.ebgp:view",
@@ -50,6 +49,7 @@ resource "netris_permission_group" "my-group" {
     "net.vpc:view",
     "net.vpcpeering:view",
     "net.dynamicvpcgroup:view",
+    "net.pkeyledger:view",
 
     "accounts:view",
     "accounts.users:view",
@@ -75,6 +75,7 @@ resource "netris_permission_group" "my-group" {
     "settings:view",
     "settings.general:view",
     "settings.licensekey:view",
+    "settings.nosimages:view",
     "settings.whitelist:view",
     "settings.authentication:view",
     "settings.checks:view",
@@ -91,7 +92,7 @@ resource "netris_permission_group" "my-group" {
 ### Required
 
 - **name** (String) The name of the Permission Group
-- **groups** (List of String) List of groups. Example: `["services.l4loadbalancer:view"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`
+- **groups** (List of String) List of groups. Example: `["services.l4loadbalancer:view"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`. Unknown keys are rejected. Sections that are not listed are hidden and read-only. Inventory Profiles are controlled by `net.inventory`
 
 
 ### Optional

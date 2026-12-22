@@ -49,7 +49,6 @@ func TestViewOnlyGroupMakesEverySectionReadOnly(t *testing.T) {
 		"net:view",
 		"net.topology:view",
 		"net.inventory:view",
-		"net.inventoryprofiles:view",
 		"net.switchports:view",
 		"net.sites:view",
 		"net.ebgp:view",

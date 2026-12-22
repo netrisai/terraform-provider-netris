@@ -18,7 +18,6 @@ resource "netris_permission_group" "my-group" {
     "net:view",
     "net.topology:view",
     "net.inventory:view",
-    "net.inventoryprofiles:view",
     "net.switchports:view",
     "net.sites:view",
     "net.ebgp:view",
@@ -34,6 +33,7 @@ resource "netris_permission_group" "my-group" {
     "net.vpc:view",
     "net.vpcpeering:view",
     "net.dynamicvpcgroup:view",
+    "net.pkeyledger:view",
 
     "accounts:view",
     "accounts.users:view",
@@ -59,6 +59,7 @@ resource "netris_permission_group" "my-group" {
     "settings:view",
     "settings.general:view",
     "settings.licensekey:view",
+    "settings.nosimages:view",
     "settings.whitelist:view",
     "settings.authentication:view",
     "settings.checks:view",
