@@ -58,6 +58,12 @@ The provider supports the following arguments:
   also be specified with the `NETRIS_LOGIN` environment variable.
 * `password` - (Required) Netris-Controller password. Can
   also be specified with the `NETRIS_PASSWORD` environment variable.
+* `max_retries` - (Optional) How many times a request is repeated after a temporary controller error
+  (`502`, `503`, `504`, a timeout, a connection error or the maintenance page). Requests that create or
+  update objects are repeated only when they did not reach the controller. Between `0` and `10`,
+  default `3`. `0` disables retries.
+* `retry_max_wait` - (Optional) Longest wait between two retries, in seconds. The wait starts at one
+  second and doubles on every retry. Between `1` and `300`, default `30`.
 
 ## Compatibility with Netris-Controller
 
