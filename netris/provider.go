@@ -17,9 +17,12 @@ limitations under the License.
 package netris
 
 import (
+	"time"
+
 	api "github.com/netrisai/netriswebapi/v2"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/helper/validation"
 	"github.com/hashicorp/terraform-plugin-sdk/terraform"
 	"github.com/netrisai/terraform-provider-netris/netris/acl"
 	"github.com/netrisai/terraform-provider-netris/netris/acl2"
@@ -74,6 +77,20 @@ func Provider() terraform.ResourceProvider {
 				Type:        schema.TypeString,
 				Required:    true,
 				DefaultFunc: schema.EnvDefaultFunc("NETRIS_PASSWORD", ""),
+			},
+			"max_retries": {
+				Type:         schema.TypeInt,
+				Optional:     true,
+				Default:      3,
+				ValidateFunc: validation.IntBetween(0, 10),
+				Description:  "How many times a request is repeated after a temporary controller error. Between 0 and 10, default 3. 0 disables retries.",
+			},
+			"retry_max_wait": {
+				Type:         schema.TypeInt,
+				Optional:     true,
+				Default:      30,
+				ValidateFunc: validation.IntBetween(1, 300),
+				Description:  "Longest wait between two retries, in seconds. Between 1 and 300, default 30.",
 			},
 		},
 		ResourcesMap: map[string]*schema.Resource{
@@ -139,6 +156,8 @@ func providerConfigure(d *schema.ResourceData) (interface{}, error) {
 		return nil, err
 	}
 	clientset.Client.InsecureVerify(true)
+	clientset.Client.MaxRetries = d.Get("max_retries").(int)
+	clientset.Client.RetryMaxWait = time.Duration(d.Get("retry_max_wait").(int)) * time.Second
 
 	err = clientset.Client.LoginUser()
 	if err != nil {
