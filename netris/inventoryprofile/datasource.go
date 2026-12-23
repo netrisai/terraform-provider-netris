@@ -204,6 +204,11 @@ func DataResource() *schema.Resource {
 							Optional:    true,
 							Description: "GPU cluster reference architecture (gpuClusterProps.refArch).",
 						},
+						"spxversion": {
+							Type:        schema.TypeString,
+							Optional:    true,
+							Description: "Spectrum-X version (gpuClusterProps.spxVersion).",
+						},
 					},
 				},
 			},
@@ -575,6 +580,7 @@ func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 	gpuclustersettings["hwmp"] = profile.GpuClusterProps.Hwmp
 	gpuclustersettings["aggregatel3vpnprefix"] = aggregateL3VpnPrefixForRefArch(profile.GpuClusterProps.RefArch)
 	gpuclustersettings["refarch"] = profile.GpuClusterProps.RefArch
+	gpuclustersettings["spxversion"] = profile.GpuClusterProps.SpxVersion
 	gpuclustersettingsList = append(gpuclustersettingsList, gpuclustersettings)
 
 	err = d.Set("fabricsettings", fabricsettingsList)
