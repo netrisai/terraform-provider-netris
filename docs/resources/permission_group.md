@@ -27,11 +27,13 @@ resource "netris_permission_group" "my-group" {
     "services.aclportgroups:view",
     "services.loadbalancer:view",
     "services.l4loadbalancer:view",
+    "services.dhcp:view",
+    "services.servercluster:view",
+    "services.serverclustertemplate:view",
 
     "net:view",
     "net.topology:view",
     "net.inventory:view",
-    "net.inventoryprofiles:view",
     "net.switchports:view",
     "net.sites:view",
     "net.ebgp:view",
@@ -42,6 +44,12 @@ resource "netris_permission_group" "my-group" {
     "net.vpn:view",
     "net.routes:view",
     "net.lookinglass:view",
+    "net.remotecommands:view",
+    "net.networklinks:view",
+    "net.vpc:view",
+    "net.vpcpeering:view",
+    "net.dynamicvpcgroup:view",
+    "net.pkeyledger:view",
 
     "accounts:view",
     "accounts.users:view",
@@ -49,8 +57,25 @@ resource "netris_permission_group" "my-group" {
     "accounts.userroles:view",
     "accounts.permissiongroups:view",
 
+    "telescope:view",
+    "telescope.trafficboards:view",
+    "telescope.auditlogs:view",
+    "telescope.eventlogs:view",
+    "telescope.dashboard:view",
+
+    "maintenance:view",
+    "maintenance.update:view",
+    "maintenance.reboot:view",
+    "maintenance.collecttechsupport:view",
+    "maintenance.stopconfigenforcement:view",
+    "maintenance.startconfigenforcement:view",
+    "maintenance.reprovision:view",
+    "maintenance.restartnetrisagent:view",
+
     "settings:view",
     "settings.general:view",
+    "settings.licensekey:view",
+    "settings.nosimages:view",
     "settings.whitelist:view",
     "settings.authentication:view",
     "settings.checks:view",
@@ -67,7 +92,7 @@ resource "netris_permission_group" "my-group" {
 ### Required
 
 - **name** (String) The name of the Permission Group
-- **groups** (List of String) List of groups. Example: `["services.l4loadbalancer:view"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`
+- **groups** (List of String) List of groups. Example: `["services.l4loadbalancer:view"]`. Possible action value is `view` or `edit`. Addition action value `external-acl` only for key `services.acl`. Unknown keys are rejected. Sections that are not listed are hidden and read-only. Inventory Profiles are controlled by `net.inventory`
 
 
 ### Optional

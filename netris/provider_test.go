@@ -17,6 +17,9 @@ limitations under the License.
 package netris
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
@@ -52,5 +55,40 @@ func TestBulkResourcesSitAlongsideSingleOnes(t *testing.T) {
 		if _, ok := resources[name].Schema["batch_size"]; ok {
 			t.Fatalf("%s must keep its single-item schema", name)
 		}
+	}
+}
+
+func TestProviderRetrySettings(t *testing.T) {
+	const maintenancePage = `<html><body><h1>Netris controller is inaccessible due to maintenance.</h1></body></html>`
+
+	for name, tt := range map[string]struct {
+		config    map[string]interface{}
+		wantCalls int32
+		wantErr   bool
+	}{
+		"retries by default": {map[string]interface{}{"retry_max_wait": 1}, 2, false},
+		"retries disabled":   {map[string]interface{}{"max_retries": 0}, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if atomic.AddInt32(&calls, 1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(maintenancePage))
+				}
+			}))
+			defer srv.Close()
+
+			tt.config["address"] = srv.URL
+			tt.config["login"] = "user"
+			tt.config["password"] = "pass"
+			err := Provider().Configure(terraform.NewResourceConfigRaw(tt.config))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Configure error = %v, want error %v", err, tt.wantErr)
+			}
+			if got := atomic.LoadInt32(&calls); got != tt.wantCalls {
+				t.Fatalf("calls = %d, want %d", got, tt.wantCalls)
+			}
+		})
 	}
 }

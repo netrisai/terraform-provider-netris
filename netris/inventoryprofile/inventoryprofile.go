@@ -67,7 +67,7 @@ func Resource() *schema.Resource {
 				ValidateFunc: validateTimeZone,
 				Optional:     true,
 				Type:         schema.TypeString,
-				Description:  "Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).",
+				Description:  "Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a case-sensitive name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), except `Factory`. Names that are not available in the controller UI require Netris Controller 4.24.0 or later.",
 			},
 			"ntpservers": {
 				Optional:    true,
@@ -230,6 +230,12 @@ func Resource() *schema.Resource {
 							Default:      "none",
 							ValidateFunc: validateRefArch,
 							Description:  "GPU cluster reference architecture (API enum gpuClusterProps.refArch). Use `none` when no architecture applies; leave unset or empty to omit.",
+						},
+						"spxversion": {
+							Type:        schema.TypeString,
+							Optional:    true,
+							Computed:    true,
+							Description: "Spectrum-X release for GPU cluster configuration (API field gpuClusterProps.spxVersion), e.g. `2.3.2`. `default` follows the NVIDIA-validated release for the switch's Cumulus Linux version; a specific release persists across Cumulus Linux upgrades. The Netris API validates the value. Leave unset to keep the current version; set `default` to return to Default.",
 						},
 					},
 				},
@@ -674,6 +680,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Hwmp:                 getBool("hwmp", gpuclustersettingstmp, false),
 		AggregateL3VpnPrefix: aggregateL3VpnPrefixForRefArch(gpuClusterRefArch),
 		RefArch:              gpuClusterRefArch,
+		SpxVersion:           getStringFromMap("spxversion", gpuclustersettingstmp),
 	}
 
 	getString := func(key string, inter map[string]interface{}, defaultVal string) string {
@@ -875,6 +882,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	gpuclustersettings["hwmp"] = profile.GpuClusterProps.Hwmp
 	gpuclustersettings["aggregatel3vpnprefix"] = aggregateL3VpnPrefixForRefArch(profile.GpuClusterProps.RefArch)
 	gpuclustersettings["refarch"] = profile.GpuClusterProps.RefArch
+	gpuclustersettings["spxversion"] = profile.GpuClusterProps.SpxVersion
 	gpuclustersettingsList = append(gpuclustersettingsList, gpuclustersettings)
 
 	var snmpv2List []map[string]interface{}
@@ -1058,6 +1066,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		Hwmp:                 getBool("hwmp", gpuclustersettingstmp, false),
 		AggregateL3VpnPrefix: aggregateL3VpnPrefixForRefArch(gpuClusterRefArch),
 		RefArch:              gpuClusterRefArch,
+		SpxVersion:           getStringFromMap("spxversion", gpuclustersettingstmp),
 	}
 
 	getString := func(key string, inter map[string]interface{}, defaultVal string) string {

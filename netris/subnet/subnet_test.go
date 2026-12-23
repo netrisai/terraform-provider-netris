@@ -98,8 +98,9 @@ func TestSubnetImportFromNonDefaultVPC(t *testing.T) {
 
 func TestSubnetImportByPrefixUsesDefaultVPC(t *testing.T) {
 	cs := newSubnetServer(t)
+	res := Resource()
 
-	d := Resource().Data(nil)
+	d := res.Data(nil)
 	d.SetId("10.10.1.0/24")
 	imported, err := resourceImport(d, cs)
 	if err != nil {
@@ -107,6 +108,28 @@ func TestSubnetImportByPrefixUsesDefaultVPC(t *testing.T) {
 	}
 	if imported[0].Id() != "11" || imported[0].Get("vpcid").(int) != 0 {
 		t.Fatalf("got id=%s vpcid=%d, want id=11 vpcid=0", imported[0].Id(), imported[0].Get("vpcid").(int))
+	}
+
+	if err := resourceRead(imported[0], cs); err != nil {
+		t.Fatalf("resourceRead: %v", err)
+	}
+	if got := imported[0].Get("vpcid").(int); got != 1 {
+		t.Fatalf("vpcid after Read = %d, want 1", got)
+	}
+
+	for name, cfg := range map[string]map[string]interface{}{
+		"explicit vpcid": {"name": "default-subnet", "prefix": "10.10.1.0/24", "tenantid": 1, "purpose": "common", "siteids": []interface{}{1}, "vpcid": 1},
+		"omitted vpcid":  {"name": "default-subnet", "prefix": "10.10.1.0/24", "tenantid": 1, "purpose": "common", "siteids": []interface{}{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			diff, err := res.Diff(imported[0].State(), terraform.NewResourceConfigRaw(cfg), nil)
+			if err != nil {
+				t.Fatalf("Diff: %v", err)
+			}
+			if !diff.Empty() {
+				t.Fatalf("expected empty diff after import, got: %s", diff.GoString())
+			}
+		})
 	}
 }
 

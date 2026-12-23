@@ -256,4 +256,6 @@ For a V-Net in a non-default VPC, prefix the name with the VPC ID. The VPC ID is
 terraform import netris_vnet.my-vnet "2,my-vnet"
 ```
 
+Import reads sites, gateways (with DHCP settings), interfaces and interface tags from the controller. Imported interfaces are written as `interface` blocks with numeric IDs. A configuration that lists the same IDs in `ports` blocks shows no changes after import.
+
 Configure `l3vpn = true`, the actual `dynamicvpcgroupid`, and the imported sites/interfaces. Imported interfaces use numeric IDs.

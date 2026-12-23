@@ -58,11 +58,12 @@ func Resource() *schema.Resource {
 				Description:  "For TCP, also match reverse packets except with TCP SYN flag. For non-TCP, also generate a reverse rule with swapped source/destination. Valid values are `0` and `1`. Default value is `1`",
 			},
 			"icmptype": {
-				ValidateFunc: validateICMP,
-				Default:      0,
-				Optional:     true,
-				Type:         schema.TypeInt,
-				Description:  "Custom IPv4 ICMP code. Valid values should be in range 1-37 according to RFC 1700. Default value is `1`",
+				ValidateFunc:     validateICMP,
+				Default:          allICMPTypes,
+				DiffSuppressFunc: suppressICMPTypeForOtherProtocols,
+				Optional:         true,
+				Type:             schema.TypeInt,
+				Description:      "ICMP type to match when `proto` is `icmp` or `icmpv6`. Valid values should be in range 0-36 according to RFC 1700, or `-1` for all ICMP types. Default value is `-1`",
 			},
 			"proto": {
 				ValidateFunc: validateProto,
@@ -152,7 +153,6 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 
 	established := d.Get("established").(int)
 
-	icmptype := d.Get("icmptype").(int)
 	proto := d.Get("proto").(string)
 
 	if proto != "tcp" {
@@ -195,7 +195,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Action:      action,
 		Comment:     comment,
 		Established: established,
-		ICMPType:    icmptype,
+		ICMPType:    getICMPType(d),
 		Proto:       proto,
 		Reverse:     reverse,
 		SrcPrefix:   srcprefix,
@@ -302,6 +302,17 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
+	if isICMP(acl.Protocol) {
+		icmptype := acl.DstPortFrom
+		if icmptype == allICMPTypesPort {
+			icmptype = allICMPTypes
+		}
+		err = d.Set("icmptype", icmptype)
+		if err != nil {
+			return err
+		}
+		acl.SrcPortFrom, acl.SrcPortTo, acl.DstPortFrom, acl.DstPortTo = 0, 0, 0, 0
+	}
 	var reverse bool
 	if acl.Reverse == "yes" {
 		reverse = true
@@ -397,7 +408,6 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 	established := d.Get("established").(int)
 
-	icmptype := d.Get("icmptype").(int)
 	proto := d.Get("proto").(string)
 
 	if proto != "tcp" {
@@ -441,7 +451,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 		Action:      action,
 		Comment:     comment,
 		Established: established,
-		ICMPType:    icmptype,
+		ICMPType:    getICMPType(d),
 		Proto:       proto,
 		Reverse:     reverse,
 		SrcPrefix:   srcprefix,

@@ -24,6 +24,23 @@ resource "netris_acl" "my-acl" {
 	dstportfrom = 80
 	dstportto = 80
 }
+
+resource "netris_acl" "icmp-all" {
+	name = "icmp-all"
+	action = "permit"
+	proto = "icmp"
+	srcprefix = "192.0.2.0/24"
+	dstprefix = "0.0.0.0/0"
+}
+
+resource "netris_acl" "icmp-echo-request" {
+	name = "icmp-echo-request"
+	action = "permit"
+	proto = "icmp"
+	icmptype = 8
+	srcprefix = "192.0.2.0/24"
+	dstprefix = "0.0.0.0/0"
+}
 ```
 
 
@@ -46,7 +63,7 @@ resource "netris_acl" "my-acl" {
 - **dstportgroup** (String) Match destination ports on a group of ports. Valid value name of ACL Port Group. Ignoring when `proto` == `all`
 - **dstportto** (Number) Destination port to. Valid values should be in range 1-65535. Ignoring when `proto` == `all`
 - **established** (Number) For TCP, also match reverse packets except with TCP SYN flag. For non-TCP, also generate a reverse rule with swapped source/destination. Valid values are `0` and `1`. Default value is `1`
-- **icmptype** (Number) Custom IPv4 ICMP code. Valid values should be in range 0-36 according to RFC 1700. Default value is `0`
+- **icmptype** (Number) ICMP type to match when `proto` is `icmp` or `icmpv6`. Valid values should be in range 0-36 according to RFC 1700, or `-1` for all ICMP types. Default value is `-1`. Earlier provider versions used `0` (Echo Reply) by default: set `icmptype = 0` to keep such rules unchanged.
 - **reverse** (Boolean) For TCP, also match reverse packets except with TCP SYN flag. For non-TCP, also generate a reverse rule with swapped source/destination. Default value is `true`
 - **srcportfrom** (Number) Source port from. Valid values should be in range 1-65535. Ignoring when `proto` == `all`
 - **srcportgroup** (String) Match source ports on a group of ports. Valid value name of ACL Port Group. Ignoring when `proto` == `all`

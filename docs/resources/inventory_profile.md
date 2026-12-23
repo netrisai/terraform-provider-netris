@@ -40,6 +40,7 @@ resource "netris_inventory_profile" "my-profile" {
     qosandroce           = true
     roceadaptiverouting  = true
     refarch              = "none"
+    spxversion           = "2.3.2"
   }
   snmpv2 {
     enabled   = true
@@ -142,7 +143,7 @@ resource "netris_inventory_profile" "my-profile" {
 - **dnsservers** (List of String) List of IP addresses of DNS servers. Example `["1.1.1.1", "8.8.8.8"]`
 - **ipv6ssh** (List of String) List of IPv6 subnets allowed to ssh. Example `["2001:DB8::/32"]`
 - **ntpservers** (List of String) List of domain names or IP addresses of NTP servers. Example `["0.pool.ntp.org", "132.163.96.5"]`
-- **timezone** (String) Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
+- **timezone** (String) Devices using this inventory profile will adjust their system time to the selected timezone. Valid value is a case-sensitive name from the TZ [database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), except `Factory`. Names that are not available in the controller UI require Netris Controller 4.24.0 or later.
 
 <a id="nestedblock--customrule"></a>
 ### Nested Schema for `customrule`
@@ -210,6 +211,7 @@ Optional:
   - gb300_spx_2_tier_quad_plane
   - gb300_spx_3_tier_quad_plane
   - rtx_pro_6000
+- **spxversion** (String) Spectrum-X release used for GPU cluster configuration (API field `gpuClusterProps.spxVersion`), for example `2.3.2`. `default` follows the NVIDIA-validated release for the switch's Cumulus Linux version; a specific release persists across Cumulus Linux upgrades. The Netris API validates the value and lists the valid ones in its error. Omitting it keeps the current version, including a release selected in the UI; a new profile is created with `default`. To return to Default, set `spxversion = "default"`: removing the attribute does not reset it.
 
 <a id="nestedblock--snmpv2"></a>
 ### Nested Schema for `snmpv2`
