@@ -23,6 +23,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
@@ -82,9 +84,10 @@ func Resource() *schema.Resource {
 							Description: "The site ID. Ports from these sites will be allowed to participate in the V-Net. (Multi-site vnet would require backbone connectivity between sites).",
 						},
 						"interface": {
-							Optional:    true,
-							Type:        schema.TypeSet,
-							Description: "Block of interfaces",
+							Optional:         true,
+							Type:             schema.TypeSet,
+							DiffSuppressFunc: samePortsInOtherBlock,
+							Description:      "Block of interfaces",
 							Elem: &schema.Resource{
 								Schema: map[string]*schema.Schema{
 									"id": {
@@ -141,9 +144,10 @@ func Resource() *schema.Resource {
 							},
 						},
 						"ports": {
-							Optional:    true,
-							Type:        schema.TypeSet,
-							Description: "Block of ports",
+							Optional:         true,
+							Type:             schema.TypeSet,
+							DiffSuppressFunc: samePortsInOtherBlock,
+							Description:      "Block of ports",
 							Elem: &schema.Resource{
 								Schema: map[string]*schema.Schema{
 									"id": {
@@ -806,6 +810,35 @@ func flattenIPv6ND(nd *vnet.VNetIPv6ND) []map[string]interface{} {
 
 func DiffSuppress(k, old, new string, d *schema.ResourceData) bool {
 	return true
+}
+
+type portBlocksKey struct {
+	data weak.Pointer[schema.ResourceData]
+	site string
+}
+
+var samePortsBySite sync.Map
+
+func samePortsInOtherBlock(k, old, new string, d *schema.ResourceData) bool {
+	site := strings.Join(strings.Split(k, ".")[:2], ".")
+	key := portBlocksKey{data: weak.Make(d), site: site}
+	if same, ok := samePortsBySite.Load(key); ok {
+		return same.(bool)
+	}
+
+	oldInterface, _ := d.GetChange(site + ".interface")
+	oldPorts, _ := d.GetChange(site + ".ports")
+	newInterface := d.Get(site + ".interface")
+	newPorts := d.Get(site + ".ports")
+
+	same := portsMoved(oldInterface.(*schema.Set), oldPorts.(*schema.Set), newInterface.(*schema.Set), newPorts.(*schema.Set)) ||
+		portsMoved(oldPorts.(*schema.Set), oldInterface.(*schema.Set), newPorts.(*schema.Set), newInterface.(*schema.Set))
+	samePortsBySite.Store(key, same)
+	return same
+}
+
+func portsMoved(oldSource, oldTarget, newSource, newTarget *schema.Set) bool {
+	return oldTarget.Len() == 0 && newTarget.Equal(oldSource) && (newSource.Len() == 0 || newSource.Equal(oldSource))
 }
 
 func resourceCreate(d *schema.ResourceData, m interface{}) error {

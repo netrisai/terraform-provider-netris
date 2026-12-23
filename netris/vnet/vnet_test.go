@@ -240,3 +240,39 @@ func TestVNetImportMapsGlobalVlanPorts(t *testing.T) {
 		},
 	})
 }
+
+func TestVNetImportMatchesPortsBlocks(t *testing.T) {
+	state := readImportedVNet(t, newVNetReadServer(t, importedVNetGlobalVlan))
+	config := func(ports ...interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"name":     "imported",
+			"tenantid": 1,
+			"vlanid":   "300",
+			"sites":    []interface{}{map[string]interface{}{"id": 1, "ports": ports}},
+		}
+	}
+	access := map[string]interface{}{"id": 101}
+	trunk := map[string]interface{}{"id": 102, "untagged": "no"}
+
+	assertNoDiff(t, state, config(access, trunk))
+
+	for name, ports := range map[string][]interface{}{
+		"port removed":  {access},
+		"port added":    {access, trunk, map[string]interface{}{"id": 103}},
+		"port changed":  {access, map[string]interface{}{"id": 102}},
+		"port replaced": {access, map[string]interface{}{"id": 103, "untagged": "no"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			diff, err := Resource().Diff(state, terraform.NewResourceConfigRaw(config(ports...)), nil)
+			if err != nil {
+				t.Fatalf("Diff: %v", err)
+			}
+			if diff.Empty() {
+				t.Fatal("expected a diff")
+			}
+			if got := diff.Attributes["sites.0.interface.#"]; got == nil || got.New != "0" {
+				t.Fatalf("sites.0.interface.# = %v, want removal", got)
+			}
+		})
+	}
+}
