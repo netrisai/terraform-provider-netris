@@ -62,6 +62,7 @@ Attribute Reference:
 - **hwmp** (Boolean) HWMP (Hardware Multi Plane).
 - **aggregatel3vpnprefix** (Boolean, Deprecated) Aggregate L3VPN prefix behavior. Derived automatically from `refarch` (`true` when `refarch` is `h100_h200_b200_spx_2_tier` or `h100_h200_b200_spx_3_tier`, `false` otherwise).
 - **refarch** (String) GPU reference architecture enum.
+- **spxversion** (String) Spectrum-X version (`gpuClusterProps.spxVersion`): `default` or a Spectrum-X release, for example `2.3.2`.
 
 <a id="nestedblock--customrule"></a>
 ### Nested Schema for `customrule`

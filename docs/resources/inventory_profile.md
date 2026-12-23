@@ -40,6 +40,7 @@ resource "netris_inventory_profile" "my-profile" {
     qosandroce           = true
     roceadaptiverouting  = true
     refarch              = "none"
+    spxversion           = "2.3.2"
   }
   snmpv2 {
     enabled   = true
@@ -210,6 +211,7 @@ Optional:
   - gb300_spx_2_tier_quad_plane
   - gb300_spx_3_tier_quad_plane
   - rtx_pro_6000
+- **spxversion** (String) Spectrum-X release used for GPU cluster configuration (API field `gpuClusterProps.spxVersion`), for example `2.3.2`. `default` follows the NVIDIA-validated release for the switch's Cumulus Linux version; a specific release persists across Cumulus Linux upgrades. The Netris API validates the value and lists the valid ones in its error. Omitting it keeps the current version, including a release selected in the UI; a new profile is created with `default`. To return to Default, set `spxversion = "default"`: removing the attribute does not reset it.
 
 <a id="nestedblock--snmpv2"></a>
 ### Nested Schema for `snmpv2`
