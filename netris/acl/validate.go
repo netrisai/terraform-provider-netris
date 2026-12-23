@@ -60,8 +60,8 @@ func validateEstablished(val interface{}, key string) (warns []string, errs []er
 
 func validateICMP(val interface{}, key string) (warns []string, errs []error) {
 	v := val.(int)
-	if !(v >= 0 && v <= 36) {
-		errs = append(errs, fmt.Errorf("ICMP type should be in range 0-36 according to RFC 1700"))
+	if v != allICMPTypes && !(v >= 0 && v <= 36) {
+		errs = append(errs, fmt.Errorf("ICMP type should be in range 0-36 according to RFC 1700, or %d for all ICMP types", allICMPTypes))
 		return warns, errs
 	}
 	return warns, errs
